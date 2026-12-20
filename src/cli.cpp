@@ -5,46 +5,54 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace {
 
 bool read_file(const char* path, std::string& out) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        return false;
-    }
-    out.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-    return true;
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    return false;
+  }
+  out.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+  return true;
 }
 
 std::string read_stdin() {
-    const std::string input((std::istreambuf_iterator<char>(std::cin)),
-                            std::istreambuf_iterator<char>());
-    return input;
+  const std::string input((std::istreambuf_iterator<char>(std::cin)),
+                          std::istreambuf_iterator<char>());
+  return input;
 }
 
 }
 
 int main(int argc, char** argv) {
-    if (argc > 2) {
-        std::cerr << "usage: hazarc [file]\n";
+  if (argc > 3) {
+    std::cerr << "usage: hazarc [file [-l]]\n";
+    return 1;
+  }
+  bool show_locations = false;
+  std::string input;
+  if (argc >= 2) {
+    if (argc == 3) {
+      if (std::string_view(argv[2]) != "-l") {
+        std::cerr << "usage: hazarc [file [-l]]\n";
         return 1;
+      }
+      show_locations = true;
     }
-    std::string input;
-    if (argc == 2) {
-        if (!read_file(argv[1], input)) {
-            std::cerr << "failed to read file: " << argv[1] << '\n';
-            return 1;
-        }
-    } else {
-        input = read_stdin();
+    if (!read_file(argv[1], input)) {
+      std::cerr << "failed to read file: " << argv[1] << '\n';
+      return 1;
     }
-    hazar::VM vm;
-    hazar::Reader reader(std::move(input));
-    std::vector<hazar::Value> emissions;
-    reader.read(vm, emissions);
-    reader.pretty_print(emissions, std::cout);
-    return 0;
+  } else {
+    input = read_stdin();
+  }
+  hazar::VM vm(std::move(input));
+  std::vector<hazar::Value> emissions;
+  vm.reader.read(vm, emissions);
+  vm.reader.pretty_print(emissions, std::cout, show_locations);
+  return 0;
 }

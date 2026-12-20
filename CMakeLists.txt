@@ -4,10 +4,12 @@ project(hazar VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 add_library(hazar
     src/value.cpp
     src/vm.cpp
+    src/vm/builtins.cpp
     src/reader.cpp
 )
 
@@ -38,3 +40,23 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         -Werror
     )
 endif()
+
+enable_testing()
+
+add_executable(reader_tests test/reader.cpp)
+target_link_libraries(reader_tests PRIVATE hazar)
+target_compile_features(reader_tests PRIVATE cxx_std_23)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(reader_tests PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Werror
+    )
+endif()
+
+add_test(
+    NAME reader
+    COMMAND reader_tests ${CMAKE_CURRENT_SOURCE_DIR}/test/reader_cases
+)

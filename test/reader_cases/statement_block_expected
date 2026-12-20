@@ -1,0 +1,3 @@
+\let("x", 1)
+\let("y", \add(\var("x"), 2))
+\let("z", \let("inner", "nested"))
