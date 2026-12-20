@@ -1,0 +1,43 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <span>
+#include <variant>
+#include <vector>
+
+#include <hazar/value.hpp>
+
+namespace hazar {
+
+constexpr std::uint32_t VARIADIC = std::numeric_limits<std::uint32_t>::max();
+
+using NativeFunction = std::function<bool(std::span<Value> args, std::vector<Value>& emissions)>;
+
+struct Function {
+    std::uint32_t lower = 0;
+    std::uint32_t upper = VARIADIC;
+    std::variant<NativeFunction> implementation;
+
+    bool is_variadic() const;
+    bool accepts(std::size_t count) const;
+    bool invoke(std::span<Value> args, std::vector<Value>& emissions) const;
+};
+
+inline bool Function::is_variadic() const { return upper == VARIADIC; }
+
+inline bool Function::accepts(std::size_t count) const {
+    if (count < lower) {
+        return false;
+    }
+    return upper == VARIADIC || count <= upper;
+}
+
+inline bool Function::invoke(std::span<Value> args, std::vector<Value>& emissions) const {
+    return std::visit([&](const auto& function) -> bool { return function(args, emissions); },
+                      implementation);
+}
+
+}

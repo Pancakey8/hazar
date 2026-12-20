@@ -1,15 +1,4 @@
-= Example document
-
-/This file/ is a sample document *containing* some current features.
-
-These features should *work /together/* comfortably. Fallbacks should *gracefully
-resolve *as /here*/, \"*as " \italic("here*")
-
-::
-let x = 3
-::
-
-Values \true \x \bold("hello").
-
-\add(2, 3.5, 7, -1.2) is 11.3
-\div(x, 0) diagnostics
+Hello, world
+\3
+Test with \add(2, sub(7, 5))
+\"\\ \n" \\
