@@ -1,0 +1,6 @@
+0
+\warn("division by zero")
+"\n"
+9223372036854775807
+\warn("arithmetic overflow")
+"\n"

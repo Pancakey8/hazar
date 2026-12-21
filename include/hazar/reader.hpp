@@ -3,11 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <ostream>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include <hazar/value.hpp>
@@ -15,8 +13,6 @@
 namespace hazar {
 
 struct VM;
-
-using CtorTable = std::unordered_map<std::string, std::uint32_t>;
 
 class Reader {
 public:
@@ -29,11 +25,8 @@ public:
 
   void read(VM& vm, std::vector<Value>& emissions);
 
-  const CtorTable& ctors() const;
   bool interrupted() const;
-
-  void pretty_print(const std::vector<Value>& values, std::ostream& out,
-                    bool show_locations = false) const;
+  std::string_view source_text() const;
 
   bool at_end() const;
   char peek() const;
@@ -47,14 +40,13 @@ public:
   void skip_ws();
 
   std::optional<std::size_t> marker_length() const;
-  std::optional<Value> parse_statement(VM& vm);
-  std::optional<Value> parse_let_statement(VM& vm);
-  std::optional<Value> parse_expression(VM& vm);
-  std::optional<Value> parse_number(VM& vm);
-  std::optional<Value> parse_string_value(VM& vm);
+  bool parse_statement(VM& vm, std::vector<Value>& emissions);
+  bool parse_let_statement(VM& vm, std::vector<Value>& emissions);
+  bool parse_expression(VM& vm, std::vector<Value>& emissions);
+  bool parse_number(VM& vm, std::vector<Value>& emissions);
+  bool parse_string_value(VM& vm, std::vector<Value>& emissions);
   std::optional<std::string> parse_name();
 
-  std::uint32_t intern_ctor(std::string_view name);
   Value make_ctor(VM& vm, std::string_view name, std::span<const Value> fields,
                   SourceLocation location = {});
   SourceLocation make_location(std::size_t start, std::size_t end) const;
@@ -63,7 +55,7 @@ public:
   void fail_handler();
   bool handler_failed() const;
 
-  void read_line_contents(VM& vm, std::vector<Value>& emissions);
+  void read_line_contents(VM& vm, std::vector<Value>& emissions, std::vector<Value>& warnings);
 
 private:
   std::string source;
@@ -72,22 +64,23 @@ private:
   bool was_interrupted = false;
   bool handler_failed_flag = false;
   std::optional<std::size_t> active_escape_start;
-  CtorTable ctor_table;
-  std::uint32_t next_ctor_kind = 0;
 
   void read_document(VM& vm, std::vector<Value>& emissions);
   void read_statement_block(VM& vm, std::vector<Value>& emissions);
-  bool read_wrap_content(VM& vm, std::vector<Value>& emissions, std::string_view closing);
+  bool read_wrap_content(VM& vm, std::vector<Value>& content, std::vector<Value>& warnings,
+                         std::string_view closing);
   bool try_wrap_escape(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
-                       std::vector<Value>& emissions);
+                       std::vector<Value>& emissions, std::vector<Value>& warnings);
   bool try_reading_escape(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
-                          std::vector<Value>& emissions);
+                          std::vector<Value>& emissions, std::vector<Value>& warnings);
   void handle_backslash(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
-                        std::vector<Value>& emissions);
+                        std::vector<Value>& emissions, std::vector<Value>& warnings);
   void flush_plain(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
                    std::vector<Value>& emissions, std::size_t end);
   void append_plain(std::string& plain, std::optional<std::size_t>& plain_start, char c,
                     std::size_t char_position);
+  void push_warning(VM& vm, std::vector<Value>& emissions, std::string_view message,
+                    SourceLocation location);
   void skip_to_line_end();
   bool parse_unicode_escape(std::string& out);
 };

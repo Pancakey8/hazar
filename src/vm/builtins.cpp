@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -28,23 +29,25 @@ Function make_function(std::uint32_t lower, std::uint32_t upper, NativeFunction 
 
 std::array<Value, 1> one_field(const Value& value) { return {value}; }
 
-Value make_warning(VM& vm, std::string_view message, SourceLocation location) {
+Value make_diagnostic(VM& vm, std::optional<SymbolId> symbol, std::string_view message,
+                      SourceLocation location) {
+  if (!symbol) {
+    return Value::nil(location);
+  }
   const Value message_value = Value::from_string(vm.heap.allocate_string(message), location);
   const auto fields = one_field(message_value);
-  return vm.reader.make_ctor(vm, "warn", fields, location);
+  return vm.make_object(*symbol, fields, location);
 }
 
 void emit_warning(VM& vm, std::vector<Value>& emissions, std::string_view message,
                   SourceLocation location) {
-  emissions.push_back(make_warning(vm, message, location));
+  emissions.push_back(make_diagnostic(vm, vm.warn_symbol, message, location));
 }
 
 bool emit_error(VM& vm, std::vector<Value>& emissions, std::string_view message,
                 SourceLocation location) {
-  const Value message_value = Value::from_string(vm.heap.allocate_string(message), location);
-  const auto fields = one_field(message_value);
   emissions.clear();
-  emissions.push_back(vm.reader.make_ctor(vm, "error", fields, location));
+  emissions.push_back(make_diagnostic(vm, vm.error_symbol, message, location));
   return true;
 }
 
@@ -97,9 +100,11 @@ std::int64_t saturating_mul(std::int64_t a, std::int64_t b, bool& overflow) {
 
 template <FixedString Operation> Function make_arithmetic_function() {
   return make_function(
-      2, VARIADIC, [](VM& vm, std::span<Value> args, std::vector<Value>& emissions) -> bool {
+      2, VARIADIC,
+      [](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+         SourceLocation call_site) -> bool {
         constexpr std::string_view operation = Operation.view();
-        const SourceLocation location = vm.reader.current_location();
+        const SourceLocation location = call_site;
         if (args.size() < 2) {
           return emit_error(vm, emissions, "not enough arguments", location);
         }
@@ -171,8 +176,8 @@ template <FixedString Operation> Function make_arithmetic_function() {
       });
 }
 
-bool let_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions) {
-  const SourceLocation location = vm.reader.current_location();
+bool let_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                  SourceLocation location) {
   if (args.size() != 2) {
     return emit_error(vm, emissions, "let expects two arguments", location);
   }
@@ -180,16 +185,17 @@ bool let_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions) 
     return emit_error(vm, emissions, "let expects a string name", location);
   }
   const std::string name = string_argument(args[0]);
-  if (vm.variables.contains(name)) {
+  const SymbolId symbol = vm.intern(name);
+  if (vm.variables.contains(symbol)) {
     return emit_error(vm, emissions, "variable already defined", location);
   }
-  vm.variables.emplace(name, args[1]);
+  vm.variables.emplace(symbol, args[1]);
   emissions.push_back(args[1]);
   return false;
 }
 
-bool var_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions) {
-  const SourceLocation location = vm.reader.current_location();
+bool var_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                  SourceLocation location) {
   if (args.size() != 1) {
     return emit_error(vm, emissions, "var expects one argument", location);
   }
@@ -197,7 +203,8 @@ bool var_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions) 
     return emit_error(vm, emissions, "var expects a string name", location);
   }
   const std::string name = string_argument(args[0]);
-  const auto it = vm.variables.find(name);
+  const SymbolId symbol = vm.intern(name);
+  const auto it = vm.variables.find(symbol);
   if (it != vm.variables.end()) {
     emissions.push_back(it->second);
     return false;
@@ -207,46 +214,51 @@ bool var_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions) 
   return false;
 }
 
-template <FixedString Constructor> Function make_constructor_wrap() {
-  return make_function(
-      1, VARIADIC, [](VM& vm, std::span<Value> args, std::vector<Value>& emissions) -> bool {
-        const SourceLocation location = vm.reader.current_location();
-        const std::span<const Value> fields(args.data(), args.size());
-        emissions.push_back(vm.reader.make_ctor(vm, Constructor.view(), fields, location));
-        return false;
-      });
+Function make_constructor_wrap(SymbolId ctor_symbol) {
+  return make_function(1, VARIADIC,
+                       [ctor_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                     SourceLocation location) -> bool {
+                         const std::span<const Value> fields(args.data(), args.size());
+                         emissions.push_back(vm.make_object(ctor_symbol, fields, location));
+                         return false;
+                       });
 }
 
-template <FixedString Constructor> Function make_heading_reader() {
-  return make_function(0, 0, [](VM& vm, std::span<Value>, std::vector<Value>& emissions) -> bool {
-    while (!vm.reader.at_end() && (vm.reader.peek() == ' ' || vm.reader.peek() == '\t')) {
-      vm.reader.advance(1);
-    }
-    std::vector<Value> content;
-    vm.reader.read_line_contents(vm, content);
-    if (content.empty()) {
-      vm.reader.fail_handler();
-      return false;
-    }
-    if (!vm.reader.at_end() && vm.reader.peek() == '\r') {
-      vm.reader.advance(1);
-      if (!vm.reader.at_end() && vm.reader.peek() == '\n') {
-        vm.reader.advance(1);
-      }
-    } else if (!vm.reader.at_end() && vm.reader.peek() == '\n') {
-      vm.reader.advance(1);
-    }
-    const SourceLocation location = vm.reader.current_location();
-    const std::span<const Value> fields(content.data(), content.size());
-    emissions.push_back(vm.reader.make_ctor(vm, Constructor.view(), fields, location));
-    return false;
-  });
+Function make_heading_reader(SymbolId ctor_symbol) {
+  return make_function(0, 0,
+                       [ctor_symbol](VM& vm, std::span<Value>, std::vector<Value>& emissions,
+                                     SourceLocation) -> bool {
+                         while (!vm.reader.at_end() &&
+                                (vm.reader.peek() == ' ' || vm.reader.peek() == '\t')) {
+                           vm.reader.advance(1);
+                         }
+                         std::vector<Value> content;
+                         std::vector<Value> warnings;
+                         vm.reader.read_line_contents(vm, content, warnings);
+                         if (content.empty()) {
+                           vm.reader.fail_handler();
+                           return false;
+                         }
+                         if (!vm.reader.at_end() && vm.reader.peek() == '\r') {
+                           vm.reader.advance(1);
+                           if (!vm.reader.at_end() && vm.reader.peek() == '\n') {
+                             vm.reader.advance(1);
+                           }
+                         } else if (!vm.reader.at_end() && vm.reader.peek() == '\n') {
+                           vm.reader.advance(1);
+                         }
+                         const SourceLocation location = vm.reader.current_location();
+                         const std::span<const Value> fields(content.data(), content.size());
+                         emissions.push_back(vm.make_object(ctor_symbol, fields, location));
+                         emissions.insert(emissions.end(), warnings.begin(), warnings.end());
+                         return false;
+                       });
 }
 
 void register_variables(VM& vm) {
-  vm.variables.insert_or_assign("nil", Value::nil());
-  vm.variables.insert_or_assign("true", Value::from_bool(true));
-  vm.variables.insert_or_assign("false", Value::from_bool(false));
+  vm.variables.insert_or_assign(vm.intern("nil"), Value::nil());
+  vm.variables.insert_or_assign(vm.intern("true"), Value::from_bool(true));
+  vm.variables.insert_or_assign(vm.intern("false"), Value::from_bool(false));
 }
 
 void register_constructors(VM& vm) {
@@ -256,6 +268,8 @@ void register_constructors(VM& vm) {
   for (const std::string_view name : names) {
     (void)vm.define_ctor(name);
   }
+  vm.error_symbol = vm.ctor_symbol("error");
+  vm.warn_symbol = vm.ctor_symbol("warn");
 }
 
 void register_functions(VM& vm) {
@@ -265,17 +279,16 @@ void register_functions(VM& vm) {
   (void)vm.define_function("div", make_arithmetic_function<fixed_string("div")>());
   (void)vm.define_function("let", make_function(2, 2, let_function));
   (void)vm.define_function("var", make_function(1, 1, var_function));
+  vm.let_symbol = vm.intern("let");
+  vm.var_symbol = vm.intern("var");
 }
 
 void register_escapes(VM& vm) {
-  vm.wrap_escapes.insert("*", make_constructor_wrap<fixed_string("bold")>());
-  vm.wrap_escapes.insert("/", make_constructor_wrap<fixed_string("italic")>());
-  vm.read_escapes.insert("=",
-                         ReadingHandler{false, make_heading_reader<fixed_string("heading1")>()});
-  vm.read_escapes.insert("==",
-                         ReadingHandler{false, make_heading_reader<fixed_string("heading2")>()});
-  vm.read_escapes.insert("===",
-                         ReadingHandler{false, make_heading_reader<fixed_string("heading3")>()});
+  vm.wrap_escapes.insert("*", make_constructor_wrap(vm.intern("bold")));
+  vm.wrap_escapes.insert("/", make_constructor_wrap(vm.intern("italic")));
+  vm.read_escapes.insert("=", ReadingHandler{false, make_heading_reader(vm.intern("heading1"))});
+  vm.read_escapes.insert("==", ReadingHandler{false, make_heading_reader(vm.intern("heading2"))});
+  vm.read_escapes.insert("===", ReadingHandler{false, make_heading_reader(vm.intern("heading3"))});
 }
 
 }

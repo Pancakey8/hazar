@@ -1,0 +1,6 @@
+\nil
+\warn("not enough arguments")
+"\n"
+1
+\warn("too many arguments")
+"\n"

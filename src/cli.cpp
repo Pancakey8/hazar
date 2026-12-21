@@ -1,5 +1,7 @@
 #include <hazar/reader.hpp>
+#include <hazar/value.hpp>
 #include <hazar/vm.hpp>
+#include <hazar/vm/eval.hpp>
 
 #include <fstream>
 #include <iostream>
@@ -51,8 +53,10 @@ int main(int argc, char** argv) {
     input = read_stdin();
   }
   hazar::VM vm(std::move(input));
+  std::vector<hazar::Value> ast;
+  vm.reader.read(vm, ast);
   std::vector<hazar::Value> emissions;
-  vm.reader.read(vm, emissions);
-  vm.reader.pretty_print(emissions, std::cout, show_locations);
+  (void)hazar::vm::eval::evaluate(vm, ast, emissions);
+  hazar::pretty_print(emissions, vm.symbols(), std::cout, show_locations, vm.reader.source_text());
   return 0;
 }

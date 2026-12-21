@@ -10,6 +10,7 @@ add_library(hazar
     src/value.cpp
     src/vm.cpp
     src/vm/builtins.cpp
+    src/vm/eval.cpp
     src/reader.cpp
 )
 
@@ -59,4 +60,22 @@ endif()
 add_test(
     NAME reader
     COMMAND reader_tests ${CMAKE_CURRENT_SOURCE_DIR}/test/reader_cases
+)
+
+add_executable(eval_tests test/eval.cpp)
+target_link_libraries(eval_tests PRIVATE hazar)
+target_compile_features(eval_tests PRIVATE cxx_std_23)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(eval_tests PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Werror
+    )
+endif()
+
+add_test(
+    NAME eval
+    COMMAND eval_tests ${CMAKE_CURRENT_SOURCE_DIR}/test/eval_cases
 )

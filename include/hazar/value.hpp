@@ -2,10 +2,15 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ostream>
 #include <span>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace hazar {
+
+using SymbolId = std::uint32_t;
 
 enum class GcType : std::uint8_t {
   STRING,
@@ -78,10 +83,10 @@ struct String {
 
 struct Object {
   GCHeader header;
-  std::uint32_t ctor_type;
+  SymbolId ctor_symbol;
   std::uint32_t field_count;
 
-  static Object* create(std::uint32_t ctor_type, std::uint32_t field_count);
+  static Object* create(SymbolId symbol, std::uint32_t field_count);
 
   std::span<Value> fields();
   std::span<const Value> fields() const;
@@ -98,10 +103,13 @@ public:
 
   void register_header(GCHeader* header);
   String* allocate_string(std::string_view value);
-  Object* allocate_object(std::uint32_t ctor_type, std::uint32_t field_count);
+  Object* allocate_object(SymbolId symbol, std::uint32_t field_count);
 
 private:
   GCHeader* head = nullptr;
 };
+
+void pretty_print(const std::vector<Value>& values, std::span<const std::string> symbol_names,
+                  std::ostream& out, bool show_locations = false, std::string_view source = {});
 
 }

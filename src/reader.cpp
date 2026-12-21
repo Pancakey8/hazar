@@ -4,6 +4,7 @@
 
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -61,122 +62,25 @@ void append_utf8(std::string& out, std::uint32_t codepoint) {
   }
 }
 
-void write_escaped_string(std::string_view value, std::ostream& out) {
-  out.put('"');
-  for (const char raw : value) {
-    const auto c = static_cast<unsigned char>(raw);
-    switch (c) {
-    case '\\':
-      out << "\\\\";
-      break;
-    case '"':
-      out << "\\\"";
-      break;
-    case '\n':
-      out << "\\n";
-      break;
-    case '\r':
-      out << "\\r";
-      break;
-    case '\t':
-      out << "\\t";
-      break;
-    default:
-      if (c < 0x20 || c == 0x7F) {
-        char buffer[8];
-        const auto result =
-            std::to_chars(buffer, buffer + sizeof(buffer), static_cast<std::uint32_t>(c), 16);
-        out << "\\u(";
-        out.write(buffer, static_cast<std::streamsize>(result.ptr - buffer));
-        out.put(')');
-      } else {
-        out.put(static_cast<char>(c));
-      }
-      break;
-    }
+bool is_diagnostic(const VM& vm, const Value& value) {
+  if (!value.is_object() || value.object == nullptr) {
+    return false;
   }
-  out.put('"');
+  const SymbolId symbol = value.object->ctor_symbol;
+  return (vm.warn_symbol && symbol == *vm.warn_symbol) ||
+         (vm.error_symbol && symbol == *vm.error_symbol);
 }
 
-void write_float(double value, std::ostream& out) {
-  char buffer[64];
-  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
-  if (result.ec != std::errc()) {
-    out << value;
-    return;
+void split_emissions(const VM& vm, const std::vector<Value>& emitted, std::vector<Value>& values,
+                     std::vector<Value>& warnings) {
+  std::size_t split = emitted.size();
+  while (split > 0 && is_diagnostic(vm, emitted[split - 1])) {
+    --split;
   }
-  const std::string_view text(buffer, static_cast<std::size_t>(result.ptr - buffer));
-  out.write(text.data(), static_cast<std::streamsize>(text.size()));
-  if (text.find_first_of(".eEnNiI") == std::string_view::npos) {
-    out << ".0";
-  }
-}
-
-void write_location(SourceLocation location, std::string_view source, std::ostream& out) {
-  std::size_t start = location.start;
-  if (start > source.size()) {
-    start = source.size();
-  }
-  std::size_t length = location.offset;
-  if (length > source.size() - start) {
-    length = source.size() - start;
-  }
-  const std::uint64_t end = static_cast<std::uint64_t>(location.start) + location.offset;
-  out << " \x1b[2m[" << location.source_id << ':' << location.start << ".." << end << ' ';
-  write_escaped_string(std::string_view(source).substr(start, length), out);
-  out << "]\x1b[0m";
-}
-
-void write_value(const Value& value, const std::unordered_map<std::uint32_t, std::string>& names,
-                 std::ostream& out, bool show_locations, std::string_view source) {
-  switch (value.type) {
-  case ValueType::NIL:
-    out << "\\nil";
-    break;
-  case ValueType::BOOL:
-    out << (value.boolean ? "\\true" : "\\false");
-    break;
-  case ValueType::INT:
-    out << value.integer;
-    break;
-  case ValueType::FLOAT:
-    write_float(value.floating, out);
-    break;
-  case ValueType::STRING:
-    if (value.string == nullptr) {
-      out << "\"\"";
-    } else {
-      write_escaped_string(value.string->view(), out);
-    }
-    break;
-  case ValueType::OBJECT:
-    if (value.object == nullptr) {
-      out << "\\<null>";
-      break;
-    }
-    out.put('\\');
-    if (const auto it = names.find(value.object->ctor_type); it != names.end()) {
-      out << it->second;
-    } else {
-      out << "<unknown:" << value.object->ctor_type << '>';
-    }
-    out.put('(');
-    {
-      bool first = true;
-      for (const Value& field : value.object->fields()) {
-        if (!first) {
-          out << ", ";
-        }
-        first = false;
-        write_value(field, names, out, show_locations, source);
-      }
-    }
-    out.put(')');
-    break;
-  }
-  if (show_locations) {
-    write_location(value.source, source, out);
-  }
+  values.insert(values.end(), emitted.begin(),
+                emitted.begin() + static_cast<std::ptrdiff_t>(split));
+  warnings.insert(warnings.end(), emitted.begin() + static_cast<std::ptrdiff_t>(split),
+                  emitted.end());
 }
 
 }
@@ -190,26 +94,9 @@ void Reader::read(VM& vm, std::vector<Value>& emissions) {
   read_document(vm, emissions);
 }
 
-const CtorTable& Reader::ctors() const { return ctor_table; }
-
 bool Reader::interrupted() const { return was_interrupted; }
 
-void Reader::pretty_print(const std::vector<Value>& values, std::ostream& out,
-                          bool show_locations) const {
-  std::unordered_map<std::uint32_t, std::string> names;
-  for (const auto& [name, kind] : ctor_table) {
-    names.emplace(kind, name);
-  }
-  for (std::size_t i = 0; i < values.size(); ++i) {
-    if (i > 0) {
-      out.put('\n');
-    }
-    write_value(values[i], names, out, show_locations, source);
-  }
-  if (!values.empty()) {
-    out.put('\n');
-  }
-}
+std::string_view Reader::source_text() const { return source; }
 
 bool Reader::at_end() const { return position >= source.size(); }
 
@@ -289,13 +176,13 @@ void Reader::read_document(VM& vm, std::vector<Value>& emissions) {
     }
     if (peek() == '\\') {
       flush_plain(vm, plain, plain_start, emissions, position);
-      handle_backslash(vm, plain, plain_start, emissions);
+      handle_backslash(vm, plain, plain_start, emissions, emissions);
       continue;
     }
-    if (try_wrap_escape(vm, plain, plain_start, emissions)) {
+    if (try_wrap_escape(vm, plain, plain_start, emissions, emissions)) {
       continue;
     }
-    if (try_reading_escape(vm, plain, plain_start, emissions)) {
+    if (try_reading_escape(vm, plain, plain_start, emissions, emissions)) {
       continue;
     }
     const std::size_t char_position = position;
@@ -325,15 +212,17 @@ void Reader::read_statement_block(VM& vm, std::vector<Value>& emissions) {
       advance(1);
       continue;
     }
-    if (auto statement = parse_statement(vm)) {
-      emissions.push_back(std::move(*statement));
+    std::vector<Value> parsed;
+    if (parse_statement(vm, parsed)) {
+      emissions.insert(emissions.end(), parsed.begin(), parsed.end());
     } else {
       skip_to_line_end();
     }
   }
 }
 
-bool Reader::read_wrap_content(VM& vm, std::vector<Value>& emissions, std::string_view closing) {
+bool Reader::read_wrap_content(VM& vm, std::vector<Value>& content, std::vector<Value>& warnings,
+                               std::string_view closing) {
   std::string plain;
   std::optional<std::size_t> plain_start;
   const std::size_t content_start = position;
@@ -342,7 +231,7 @@ bool Reader::read_wrap_content(VM& vm, std::vector<Value>& emissions, std::strin
       if (position == content_start) {
         return false;
       }
-      flush_plain(vm, plain, plain_start, emissions, position);
+      flush_plain(vm, plain, plain_start, content, position);
       advance(closing.size());
       return true;
     }
@@ -350,14 +239,14 @@ bool Reader::read_wrap_content(VM& vm, std::vector<Value>& emissions, std::strin
       return false;
     }
     if (peek() == '\\') {
-      flush_plain(vm, plain, plain_start, emissions, position);
-      handle_backslash(vm, plain, plain_start, emissions);
+      flush_plain(vm, plain, plain_start, content, position);
+      handle_backslash(vm, plain, plain_start, content, warnings);
       continue;
     }
-    if (try_wrap_escape(vm, plain, plain_start, emissions)) {
+    if (try_wrap_escape(vm, plain, plain_start, content, warnings)) {
       continue;
     }
-    if (try_reading_escape(vm, plain, plain_start, emissions)) {
+    if (try_reading_escape(vm, plain, plain_start, content, warnings)) {
       continue;
     }
     const std::size_t char_position = position;
@@ -369,7 +258,7 @@ bool Reader::read_wrap_content(VM& vm, std::vector<Value>& emissions, std::strin
 }
 
 bool Reader::try_wrap_escape(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
-                             std::vector<Value>& emissions) {
+                             std::vector<Value>& emissions, std::vector<Value>& warnings) {
   const auto match = vm.wrap_escapes.match_longest(remaining());
   if (!match) {
     return false;
@@ -379,19 +268,22 @@ bool Reader::try_wrap_escape(VM& vm, std::string& plain, std::optional<std::size
   advance(match->length);
   const State after_open = save_state();
   std::vector<Value> content;
-  if (read_wrap_content(vm, content, closing)) {
+  std::vector<Value> content_warnings;
+  if (read_wrap_content(vm, content, content_warnings, closing)) {
     flush_plain(vm, plain, plain_start, emissions, match_start);
     const std::size_t previous_start = active_escape_start.value_or(0);
     const bool had_active = active_escape_start.has_value();
     active_escape_start = match_start;
+    const SourceLocation call_site = current_location();
     std::vector<Value> emitted;
-    const bool interrupt = match->value.invoke(vm, std::span<Value>(content), emitted);
+    const bool interrupt = match->value.invoke(vm, std::span<Value>(content), emitted, call_site);
     if (had_active) {
       active_escape_start = previous_start;
     } else {
       active_escape_start.reset();
     }
-    emissions.insert(emissions.end(), emitted.begin(), emitted.end());
+    split_emissions(vm, emitted, emissions, warnings);
+    warnings.insert(warnings.end(), content_warnings.begin(), content_warnings.end());
     if (interrupt) {
       was_interrupted = true;
     }
@@ -409,7 +301,7 @@ bool Reader::try_wrap_escape(VM& vm, std::string& plain, std::optional<std::size
 }
 
 bool Reader::try_reading_escape(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
-                                std::vector<Value>& emissions) {
+                                std::vector<Value>& emissions, std::vector<Value>& warnings) {
   const auto match = vm.read_escapes.match_longest(remaining());
   if (!match) {
     return false;
@@ -426,8 +318,9 @@ bool Reader::try_reading_escape(VM& vm, std::string& plain, std::optional<std::s
   const bool had_active = active_escape_start.has_value();
   active_escape_start = match_start;
   handler_failed_flag = false;
+  const SourceLocation call_site = current_location();
   std::vector<Value> emitted;
-  const bool interrupt = match->value.handler.invoke(vm, std::span<Value>{}, emitted);
+  const bool interrupt = match->value.handler.invoke(vm, std::span<Value>{}, emitted, call_site);
   const bool failed = handler_failed_flag;
   handler_failed_flag = false;
   if (had_active) {
@@ -443,7 +336,7 @@ bool Reader::try_reading_escape(VM& vm, std::string& plain, std::optional<std::s
     plain.append(sequence);
     return true;
   }
-  emissions.insert(emissions.end(), emitted.begin(), emitted.end());
+  split_emissions(vm, emitted, emissions, warnings);
   if (interrupt) {
     was_interrupted = true;
   }
@@ -451,7 +344,7 @@ bool Reader::try_reading_escape(VM& vm, std::string& plain, std::optional<std::s
 }
 
 void Reader::handle_backslash(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
-                              std::vector<Value>& emissions) {
+                              std::vector<Value>& emissions, std::vector<Value>& warnings) {
   const std::size_t start = position;
   if (position + 1 < source.size() && source[position + 1] == '\\') {
     advance(2);
@@ -461,9 +354,11 @@ void Reader::handle_backslash(VM& vm, std::string& plain, std::optional<std::siz
   }
   const State saved = save_state();
   advance(1);
-  if (auto value = parse_expression(vm)) {
-    value->source = make_location(start, position);
-    emissions.push_back(std::move(*value));
+  std::vector<Value> parsed;
+  if (parse_expression(vm, parsed) && !parsed.empty()) {
+    parsed.front().source = make_location(start, position);
+    emissions.push_back(std::move(parsed.front()));
+    warnings.insert(warnings.end(), parsed.begin() + 1, parsed.end());
     return;
   }
   restore_state(saved);
@@ -499,20 +394,20 @@ void Reader::skip_to_line_end() {
   }
 }
 
-std::optional<Value> Reader::parse_statement(VM& vm) {
+bool Reader::parse_statement(VM& vm, std::vector<Value>& emissions) {
   const State saved = save_state();
-  if (auto value = parse_let_statement(vm)) {
-    return value;
+  if (parse_let_statement(vm, emissions)) {
+    return true;
   }
   restore_state(saved);
-  return std::nullopt;
+  return false;
 }
 
-std::optional<Value> Reader::parse_let_statement(VM& vm) {
+bool Reader::parse_let_statement(VM& vm, std::vector<Value>& emissions) {
   const State saved = save_state();
   if (!remaining().starts_with("let") || position + 3 >= source.size() ||
       !is_ws(source[position + 3])) {
-    return std::nullopt;
+    return false;
   }
   advance(3);
   skip_ws();
@@ -520,90 +415,95 @@ std::optional<Value> Reader::parse_let_statement(VM& vm) {
   auto name = parse_name();
   if (!name) {
     restore_state(saved);
-    return std::nullopt;
+    return false;
   }
   const std::size_t name_end = position;
   skip_ws();
   if (at_end() || peek() != '=') {
     restore_state(saved);
-    return std::nullopt;
+    return false;
   }
   advance(1);
   skip_ws();
-  auto expression = parse_expression(vm);
-  if (!expression) {
+  std::vector<Value> expression;
+  if (!parse_expression(vm, expression) || expression.empty()) {
     restore_state(saved);
-    return std::nullopt;
+    return false;
   }
   const SourceLocation location = make_location(saved.position, position);
   const Value name_value =
       Value::from_string(vm.heap.allocate_string(*name), make_location(name_start, name_end));
-  const std::array<Value, 2> fields{name_value, *expression};
-  return make_ctor(vm, "let", fields, location);
+  const std::array<Value, 2> fields{name_value, expression.front()};
+  emissions.push_back(make_ctor(vm, "let", fields, location));
+  emissions.insert(emissions.end(), expression.begin() + 1, expression.end());
+  return true;
 }
 
-std::optional<Value> Reader::parse_expression(VM& vm) {
+bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
   const State saved = save_state();
   if (at_end()) {
-    return std::nullopt;
+    return false;
   }
   const std::size_t start = position;
   const char c = peek();
   if (c == '{') {
     advance(1);
     skip_ws();
-    auto statement = parse_statement(vm);
-    if (!statement) {
+    std::vector<Value> statement;
+    if (!parse_statement(vm, statement) || statement.empty()) {
       restore_state(saved);
-      return std::nullopt;
+      return false;
     }
     skip_ws();
     if (at_end() || peek() != '}') {
       restore_state(saved);
-      return std::nullopt;
+      return false;
     }
     advance(1);
-    statement->source = make_location(start, position);
-    return statement;
+    statement.front().source = make_location(start, position);
+    emissions.insert(emissions.end(), statement.begin(), statement.end());
+    return true;
   }
   if (c == '"') {
-    auto value = parse_string_value(vm);
-    if (!value) {
+    if (!parse_string_value(vm, emissions)) {
       restore_state(saved);
+      return false;
     }
-    return value;
+    return true;
   }
   if (c == '+' || c == '-' || is_digit(c)) {
-    auto value = parse_number(vm);
-    if (!value) {
+    if (!parse_number(vm, emissions)) {
       restore_state(saved);
+      return false;
     }
-    return value;
+    return true;
   }
   auto name = parse_name();
   if (!name) {
     restore_state(saved);
-    return std::nullopt;
+    return false;
   }
   const std::size_t name_end = position;
   if (!at_end() && peek() == '(') {
     advance(1);
     skip_ws();
     std::vector<Value> args;
+    std::vector<Value> warnings;
     if (!at_end() && peek() == ')') {
       advance(1);
     } else {
       while (true) {
-        auto argument = parse_expression(vm);
-        if (!argument) {
+        std::vector<Value> argument;
+        if (!parse_expression(vm, argument) || argument.empty()) {
           restore_state(saved);
-          return std::nullopt;
+          return false;
         }
-        args.push_back(std::move(*argument));
+        args.push_back(std::move(argument.front()));
+        warnings.insert(warnings.end(), argument.begin() + 1, argument.end());
         skip_ws();
         if (at_end()) {
           restore_state(saved);
-          return std::nullopt;
+          return false;
         }
         if (peek() == ',') {
           advance(1);
@@ -615,35 +515,37 @@ std::optional<Value> Reader::parse_expression(VM& vm) {
           break;
         }
         restore_state(saved);
-        return std::nullopt;
+        return false;
       }
     }
-    return make_ctor(vm, *name, std::span<const Value>(args.data(), args.size()),
-                     make_location(start, position));
+    emissions.push_back(make_ctor(vm, *name, std::span<const Value>(args.data(), args.size()),
+                                  make_location(start, position)));
+    emissions.insert(emissions.end(), warnings.begin(), warnings.end());
+    return true;
   }
   const Value name_value =
       Value::from_string(vm.heap.allocate_string(*name), make_location(start, name_end));
   const std::array<Value, 1> fields{name_value};
-  return make_ctor(vm, "var", fields, make_location(start, name_end));
+  emissions.push_back(make_ctor(vm, "var", fields, make_location(start, name_end)));
+  return true;
 }
 
-std::optional<Value> Reader::parse_number(VM& vm) {
-  (void)vm;
+bool Reader::parse_number(VM& vm, std::vector<Value>& emissions) {
   const State saved = save_state();
   if (at_end()) {
-    return std::nullopt;
+    return false;
   }
   const std::size_t start = position;
   if (peek() == '+' || peek() == '-') {
     if (position + 1 >= source.size() || !is_digit(source[position + 1])) {
       restore_state(saved);
-      return std::nullopt;
+      return false;
     }
     advance(1);
   }
   if (at_end() || !is_digit(peek())) {
     restore_state(saved);
-    return std::nullopt;
+    return false;
   }
   while (!at_end() && is_digit(peek())) {
     advance(1);
@@ -666,26 +568,38 @@ std::optional<Value> Reader::parse_number(VM& vm) {
     double value = 0.0;
     const auto result =
         std::from_chars(text.data(), text.data() + text.size(), value, std::chars_format::general);
+    bool overflow = false;
     if (result.ec == std::errc::result_out_of_range) {
       const std::string temp(text);
       value = std::strtod(temp.c_str(), nullptr);
+      overflow = !std::isfinite(value);
     }
-    return Value::from_float(value, location);
+    emissions.push_back(Value::from_float(value, location));
+    if (overflow) {
+      push_warning(vm, emissions, "float overflow", location);
+    }
+    return true;
   }
   std::int64_t value = 0;
   const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+  bool overflow = false;
   if (result.ec == std::errc::result_out_of_range) {
     const bool negative = !text.empty() && text.front() == '-';
     value = negative ? std::numeric_limits<std::int64_t>::min()
                      : std::numeric_limits<std::int64_t>::max();
+    overflow = true;
   }
-  return Value::from_int(value, location);
+  emissions.push_back(Value::from_int(value, location));
+  if (overflow) {
+    push_warning(vm, emissions, "integer overflow", location);
+  }
+  return true;
 }
 
-std::optional<Value> Reader::parse_string_value(VM& vm) {
+bool Reader::parse_string_value(VM& vm, std::vector<Value>& emissions) {
   const State saved = save_state();
   if (at_end() || peek() != '"') {
-    return std::nullopt;
+    return false;
   }
   const std::size_t start = position;
   advance(1);
@@ -699,13 +613,15 @@ std::optional<Value> Reader::parse_string_value(VM& vm) {
         continue;
       }
       advance(1);
-      return Value::from_string(vm.heap.allocate_string(value), make_location(start, position));
+      emissions.push_back(
+          Value::from_string(vm.heap.allocate_string(value), make_location(start, position)));
+      return true;
     }
     if (c == '\\') {
       advance(1);
       if (at_end()) {
         restore_state(saved);
-        return std::nullopt;
+        return false;
       }
       const char escape = peek();
       if (escape == 'r') {
@@ -727,11 +643,11 @@ std::optional<Value> Reader::parse_string_value(VM& vm) {
         advance(1);
         if (!parse_unicode_escape(value)) {
           restore_state(saved);
-          return std::nullopt;
+          return false;
         }
       } else {
         restore_state(saved);
-        return std::nullopt;
+        return false;
       }
       continue;
     }
@@ -739,7 +655,7 @@ std::optional<Value> Reader::parse_string_value(VM& vm) {
     advance(1);
   }
   restore_state(saved);
-  return std::nullopt;
+  return false;
 }
 
 bool Reader::parse_unicode_escape(std::string& out) {
@@ -813,27 +729,10 @@ std::optional<std::string> Reader::parse_name() {
   return name;
 }
 
-std::uint32_t Reader::intern_ctor(std::string_view name) {
-  const std::string key(name);
-  const auto it = ctor_table.find(key);
-  if (it != ctor_table.end()) {
-    return it->second;
-  }
-  const std::uint32_t kind = next_ctor_kind;
-  ++next_ctor_kind;
-  ctor_table.emplace(key, kind);
-  return kind;
-}
-
 Value Reader::make_ctor(VM& vm, std::string_view name, std::span<const Value> fields,
                         SourceLocation location) {
-  const std::uint32_t kind = intern_ctor(name);
-  Object* object = vm.heap.allocate_object(kind, static_cast<std::uint32_t>(fields.size()));
-  std::span<Value> slots = object->fields();
-  for (std::size_t i = 0; i < fields.size(); ++i) {
-    slots[i] = fields[i];
-  }
-  return Value::from_object(object, location);
+  const SymbolId symbol = vm.intern(name);
+  return vm.make_object(symbol, fields, location);
 }
 
 SourceLocation Reader::make_location(std::size_t start, std::size_t end) const {
@@ -864,7 +763,15 @@ void Reader::fail_handler() { handler_failed_flag = true; }
 
 bool Reader::handler_failed() const { return handler_failed_flag; }
 
-void Reader::read_line_contents(VM& vm, std::vector<Value>& emissions) {
+void Reader::push_warning(VM& vm, std::vector<Value>& emissions, std::string_view message,
+                          SourceLocation location) {
+  const Value message_value = Value::from_string(vm.heap.allocate_string(message), location);
+  const std::array<Value, 1> fields{message_value};
+  emissions.push_back(make_ctor(vm, "warn", fields, location));
+}
+
+void Reader::read_line_contents(VM& vm, std::vector<Value>& emissions,
+                                std::vector<Value>& warnings) {
   std::string plain;
   std::optional<std::size_t> plain_start;
   while (!at_end() && !was_interrupted) {
@@ -873,13 +780,13 @@ void Reader::read_line_contents(VM& vm, std::vector<Value>& emissions) {
     }
     if (peek() == '\\') {
       flush_plain(vm, plain, plain_start, emissions, position);
-      handle_backslash(vm, plain, plain_start, emissions);
+      handle_backslash(vm, plain, plain_start, emissions, warnings);
       continue;
     }
-    if (try_wrap_escape(vm, plain, plain_start, emissions)) {
+    if (try_wrap_escape(vm, plain, plain_start, emissions, warnings)) {
       continue;
     }
-    if (try_reading_escape(vm, plain, plain_start, emissions)) {
+    if (try_reading_escape(vm, plain, plain_start, emissions, warnings)) {
       continue;
     }
     const std::size_t char_position = position;

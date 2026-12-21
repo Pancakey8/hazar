@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
     std::vector<hazar::Value> emissions;
     vm.reader.read(vm, emissions);
     std::ostringstream actual;
-    vm.reader.pretty_print(emissions, actual);
+    hazar::pretty_print(emissions, vm.symbols(), actual);
     if (actual.str() != expected) {
       std::cerr << name << ": mismatch\n";
       std::cerr << "--- expected ---\n"

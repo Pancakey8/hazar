@@ -1,9 +1,11 @@
 #include <hazar/value.hpp>
 
 #include <cassert>
+#include <charconv>
 #include <cstring>
 #include <memory>
 #include <new>
+#include <system_error>
 #include <type_traits>
 
 namespace hazar {
@@ -88,11 +90,11 @@ const char* String::data() const { return reinterpret_cast<const char*>(this + 1
 
 std::string_view String::view() const { return std::string_view(data(), length); }
 
-Object* Object::create(std::uint32_t ctor_type, std::uint32_t field_count) {
+Object* Object::create(SymbolId symbol, std::uint32_t field_count) {
   void* storage =
       ::operator new(sizeof(Object) + sizeof(Value) * static_cast<std::size_t>(field_count));
   auto* result =
-      new (storage) Object{GCHeader{false, GcType::OBJECT, nullptr}, ctor_type, field_count};
+      new (storage) Object{GCHeader{false, GcType::OBJECT, nullptr}, symbol, field_count};
   for (Value& field : result->fields()) {
     std::construct_at(&field, Value::nil());
   }
@@ -131,10 +133,145 @@ String* Heap::allocate_string(std::string_view value) {
   return result;
 }
 
-Object* Heap::allocate_object(std::uint32_t ctor_type, std::uint32_t field_count) {
-  Object* result = Object::create(ctor_type, field_count);
+Object* Heap::allocate_object(SymbolId symbol, std::uint32_t field_count) {
+  Object* result = Object::create(symbol, field_count);
   register_header(&result->header);
   return result;
+}
+
+namespace {
+
+void write_escaped_string(std::string_view value, std::ostream& out) {
+  out.put('"');
+  for (const char raw : value) {
+    const auto c = static_cast<unsigned char>(raw);
+    switch (c) {
+    case '\\':
+      out << "\\\\";
+      break;
+    case '"':
+      out << "\\\"";
+      break;
+    case '\n':
+      out << "\\n";
+      break;
+    case '\r':
+      out << "\\r";
+      break;
+    case '\t':
+      out << "\\t";
+      break;
+    default:
+      if (c < 0x20 || c == 0x7F) {
+        char buffer[8];
+        const auto result =
+            std::to_chars(buffer, buffer + sizeof(buffer), static_cast<std::uint32_t>(c), 16);
+        out << "\\u(";
+        out.write(buffer, static_cast<std::streamsize>(result.ptr - buffer));
+        out.put(')');
+      } else {
+        out.put(static_cast<char>(c));
+      }
+      break;
+    }
+  }
+  out.put('"');
+}
+
+void write_float(double value, std::ostream& out) {
+  char buffer[64];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  if (result.ec != std::errc()) {
+    out << value;
+    return;
+  }
+  const std::string_view text(buffer, static_cast<std::size_t>(result.ptr - buffer));
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  if (text.find_first_of(".eEnNiI") == std::string_view::npos) {
+    out << ".0";
+  }
+}
+
+void write_location(SourceLocation location, std::string_view source, std::ostream& out) {
+  std::size_t start = location.start;
+  if (start > source.size()) {
+    start = source.size();
+  }
+  std::size_t length = location.offset;
+  if (length > source.size() - start) {
+    length = source.size() - start;
+  }
+  const std::uint64_t end = static_cast<std::uint64_t>(location.start) + location.offset;
+  out << " \x1b[2m[" << location.source_id << ':' << location.start << ".." << end << ' ';
+  write_escaped_string(std::string_view(source).substr(start, length), out);
+  out << "]\x1b[0m";
+}
+
+void write_value(const Value& value, std::span<const std::string> symbol_names, std::ostream& out,
+                 bool show_locations, std::string_view source) {
+  switch (value.type) {
+  case ValueType::NIL:
+    out << "\\nil";
+    break;
+  case ValueType::BOOL:
+    out << (value.boolean ? "\\true" : "\\false");
+    break;
+  case ValueType::INT:
+    out << value.integer;
+    break;
+  case ValueType::FLOAT:
+    write_float(value.floating, out);
+    break;
+  case ValueType::STRING:
+    if (value.string == nullptr) {
+      out << "\"\"";
+    } else {
+      write_escaped_string(value.string->view(), out);
+    }
+    break;
+  case ValueType::OBJECT:
+    if (value.object == nullptr) {
+      out << "\\<null>";
+      break;
+    }
+    out.put('\\');
+    if (value.object->ctor_symbol < symbol_names.size()) {
+      out << symbol_names[value.object->ctor_symbol];
+    } else {
+      out << "<unknown:" << value.object->ctor_symbol << '>';
+    }
+    out.put('(');
+    {
+      bool first = true;
+      for (const Value& field : value.object->fields()) {
+        if (!first) {
+          out << ", ";
+        }
+        first = false;
+        write_value(field, symbol_names, out, show_locations, source);
+      }
+    }
+    out.put(')');
+    break;
+  }
+  if (show_locations) {
+    write_location(value.source, source, out);
+  }
+}
+
+}
+
+void pretty_print(const std::vector<Value>& values, std::span<const std::string> symbol_names,
+                  std::ostream& out, bool show_locations, std::string_view source) {
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    if (i > 0) {
+      out.put('\n');
+    }
+    write_value(values[i], symbol_names, out, show_locations, source);
+  }
+  if (!values.empty()) {
+    out.put('\n');
+  }
 }
 
 }

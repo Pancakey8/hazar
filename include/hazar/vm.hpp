@@ -2,9 +2,11 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <hazar/function.hpp>
@@ -22,21 +24,29 @@ struct ReadingHandler {
 struct VM {
   Heap heap;
   std::vector<Value> stack;
-  std::unordered_map<std::string, Value> variables;
-  std::unordered_map<std::string, Function> functions;
-  std::unordered_map<std::string, std::uint32_t> ctors;
+  std::vector<std::string> symbol_names;
+  std::unordered_map<std::string, SymbolId> symbol_ids;
+  std::unordered_map<SymbolId, Value> variables;
+  std::unordered_map<SymbolId, Function> functions;
+  std::unordered_set<SymbolId> ctors;
   RadixTree<Function> wrap_escapes;
   RadixTree<ReadingHandler> read_escapes;
   Reader reader;
+  std::optional<SymbolId> error_symbol;
+  std::optional<SymbolId> warn_symbol;
+  std::optional<SymbolId> let_symbol;
+  std::optional<SymbolId> var_symbol;
 
   explicit VM(std::string source);
 
-  bool define_function(std::string_view name, Function function);
-  std::optional<std::uint32_t> define_ctor(std::string_view name);
-  std::optional<std::uint32_t> ctor_kind(std::string_view name) const;
+  SymbolId intern(std::string_view name);
+  std::string_view symbol_name(SymbolId symbol) const;
+  const std::vector<std::string>& symbols() const;
+  Value make_object(SymbolId symbol, std::span<const Value> fields, SourceLocation location = {});
 
-private:
-  std::uint32_t next_ctor_kind = 0;
+  bool define_function(std::string_view name, Function function);
+  std::optional<SymbolId> define_ctor(std::string_view name);
+  std::optional<SymbolId> ctor_symbol(std::string_view name) const;
 };
 
 }
