@@ -1,0 +1,5 @@
+:: quiet
+let x = 3
+add(x, 2)
+div(1, 0)
+::

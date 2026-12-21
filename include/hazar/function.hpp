@@ -22,6 +22,7 @@ using NativeFunction = std::function<bool(VM& vm, std::span<Value> args,
 struct Function {
   std::uint32_t lower = 0;
   std::uint32_t upper = VARIADIC;
+  bool is_macro = false;
   std::variant<NativeFunction> implementation;
 
   bool is_variadic() const;

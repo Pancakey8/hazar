@@ -79,3 +79,21 @@ add_test(
     NAME eval
     COMMAND eval_tests ${CMAKE_CURRENT_SOURCE_DIR}/test/eval_cases
 )
+
+add_executable(macro_tests test/macro.cpp)
+target_link_libraries(macro_tests PRIVATE hazar)
+target_compile_features(macro_tests PRIVATE cxx_std_23)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(macro_tests PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Werror
+    )
+endif()
+
+add_test(
+    NAME macro
+    COMMAND macro_tests
+)

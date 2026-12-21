@@ -165,14 +165,59 @@ std::optional<std::size_t> Reader::marker_length() const {
   return i - position;
 }
 
+std::optional<Reader::StatementStart> Reader::statement_start() {
+  if (!beginning_of_line) {
+    return std::nullopt;
+  }
+  const State saved = save_state();
+  while (!at_end() && (peek() == ' ' || peek() == '\t')) {
+    advance(1);
+  }
+  if (at_end() || peek() != ':' || position + 1 >= source.size() || source[position + 1] != ':') {
+    restore_state(saved);
+    return std::nullopt;
+  }
+  advance(2);
+  while (!at_end() && (peek() == ' ' || peek() == '\t')) {
+    advance(1);
+  }
+  std::vector<std::string> flags;
+  while (!at_end() && peek() != '\n' && peek() != '\r') {
+    auto name = parse_name();
+    if (!name) {
+      restore_state(saved);
+      return std::nullopt;
+    }
+    flags.push_back(std::move(*name));
+    while (!at_end() && (peek() == ' ' || peek() == '\t')) {
+      advance(1);
+    }
+  }
+  if (!at_end()) {
+    if (peek() == '\r') {
+      advance(1);
+      if (!at_end() && peek() == '\n') {
+        advance(1);
+      }
+    } else if (peek() == '\n') {
+      advance(1);
+    }
+  }
+  const std::size_t length = position - saved.position;
+  restore_state(saved);
+  return StatementStart{length, std::move(flags)};
+}
+
 void Reader::read_document(VM& vm, std::vector<Value>& emissions) {
   std::string plain;
   std::optional<std::size_t> plain_start;
   while (!at_end() && !was_interrupted) {
-    if (beginning_of_line && marker_length().has_value()) {
-      flush_plain(vm, plain, plain_start, emissions, position);
-      read_statement_block(vm, emissions);
-      continue;
+    if (beginning_of_line) {
+      if (const auto start = statement_start()) {
+        flush_plain(vm, plain, plain_start, emissions, position);
+        read_statement_block(vm, emissions, *start);
+        continue;
+      }
     }
     if (peek() == '\\') {
       flush_plain(vm, plain, plain_start, emissions, position);
@@ -195,17 +240,30 @@ void Reader::read_document(VM& vm, std::vector<Value>& emissions) {
   }
 }
 
-void Reader::read_statement_block(VM& vm, std::vector<Value>& emissions) {
-  const auto opening = marker_length();
-  if (!opening) {
-    return;
+void Reader::read_statement_block(VM& vm, std::vector<Value>& emissions,
+                                  const StatementStart& start) {
+  const std::size_t block_start = position;
+  advance(start.length);
+  bool quiet = false;
+  for (const std::string& flag : start.flags) {
+    if (flag == "quiet") {
+      quiet = true;
+    }
   }
-  advance(*opening);
+  std::vector<Value> contents;
+  const SourceLocation marker_location = make_location(block_start, block_start + start.length);
+  for (const std::string& flag : start.flags) {
+    if (flag != "quiet") {
+      std::string message = "Unused flag: ";
+      message.append(flag);
+      push_warning(vm, contents, message, marker_location);
+    }
+  }
   while (!at_end() && !was_interrupted) {
     if (beginning_of_line) {
       if (const auto closing = marker_length()) {
         advance(*closing);
-        return;
+        break;
       }
     }
     if (is_ws(peek())) {
@@ -214,11 +272,26 @@ void Reader::read_statement_block(VM& vm, std::vector<Value>& emissions) {
     }
     std::vector<Value> parsed;
     if (parse_statement(vm, parsed)) {
-      emissions.insert(emissions.end(), parsed.begin(), parsed.end());
+      std::vector<Value> statement_values;
+      std::vector<Value> statement_diagnostics;
+      split_emissions(vm, parsed, statement_values, statement_diagnostics);
+      contents.insert(contents.end(), statement_diagnostics.begin(), statement_diagnostics.end());
+      contents.insert(contents.end(), statement_values.begin(), statement_values.end());
     } else {
       skip_to_line_end();
     }
   }
+  if (contents.empty()) {
+    return;
+  }
+  const SourceLocation location = make_location(block_start, position);
+  const std::span<const Value> fields(contents.data(), contents.size());
+  Value block = make_ctor(vm, "do", fields, location);
+  if (quiet) {
+    const std::array<Value, 1> wrapped{block};
+    block = make_ctor(vm, "quiet", wrapped, location);
+  }
+  emissions.push_back(block);
 }
 
 bool Reader::read_wrap_content(VM& vm, std::vector<Value>& content, std::vector<Value>& warnings,
@@ -397,6 +470,10 @@ void Reader::skip_to_line_end() {
 bool Reader::parse_statement(VM& vm, std::vector<Value>& emissions) {
   const State saved = save_state();
   if (parse_let_statement(vm, emissions)) {
+    return true;
+  }
+  restore_state(saved);
+  if (parse_expression(vm, emissions)) {
     return true;
   }
   restore_state(saved);

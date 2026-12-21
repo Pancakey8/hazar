@@ -29,10 +29,6 @@ bool is_symbol(const Value& value, const std::optional<SymbolId>& symbol) {
   return value.object->ctor_symbol == *symbol;
 }
 
-bool is_diagnostic(const VM& vm, const Value& value) {
-  return is_symbol(value, vm.warn_symbol) || is_symbol(value, vm.error_symbol);
-}
-
 Value make_diagnostic(VM& vm, std::optional<SymbolId> symbol, std::string_view message,
                       SourceLocation location) {
   if (!symbol) {
@@ -41,16 +37,6 @@ Value make_diagnostic(VM& vm, std::optional<SymbolId> symbol, std::string_view m
   const Value message_value = Value::from_string(vm.heap.allocate_string(message), location);
   const std::array<Value, 1> fields{message_value};
   return vm.make_object(*symbol, fields, location);
-}
-
-void split_emissions(VM& vm, const std::vector<Value>& emissions, std::vector<Value>& values,
-                     std::vector<Value>& diagnostics) {
-  std::size_t split = emissions.size();
-  while (split > 0 && is_diagnostic(vm, emissions[split - 1])) {
-    --split;
-  }
-  values.assign(emissions.begin(), emissions.begin() + static_cast<std::ptrdiff_t>(split));
-  diagnostics.assign(emissions.begin() + static_cast<std::ptrdiff_t>(split), emissions.end());
 }
 
 Value extract_error(VM& vm, const std::vector<Value>& emissions, SourceLocation location) {
@@ -65,6 +51,20 @@ Value extract_error(VM& vm, const std::vector<Value>& emissions, SourceLocation 
   return make_diagnostic(vm, vm.error_symbol, "evaluation failed", location);
 }
 
+void adjust_arity(VM& vm, const Function& callee, std::vector<Value>& args,
+                  std::vector<Value>& diagnostics, SourceLocation location) {
+  if (args.size() < callee.lower) {
+    while (args.size() < callee.lower) {
+      args.push_back(Value::nil(location));
+    }
+    diagnostics.push_back(make_diagnostic(vm, vm.warn_symbol, "not enough arguments", location));
+  }
+  if (callee.upper != VARIADIC && args.size() > callee.upper) {
+    args.resize(callee.upper);
+    diagnostics.push_back(make_diagnostic(vm, vm.warn_symbol, "too many arguments", location));
+  }
+}
+
 Evaluation evaluate_node(VM& vm, const Value& value) {
   if (!value.is_object() || value.object == nullptr) {
     Evaluation result;
@@ -72,6 +72,38 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
     return result;
   }
   const SymbolId symbol = value.object->ctor_symbol;
+  const auto macro = vm.functions.find(symbol);
+  if (macro != vm.functions.end() && macro->second.is_macro) {
+    const Function& callee = macro->second;
+    const std::span<Value> fields = value.object->fields();
+    std::vector<Value> adjusted(fields.begin(), fields.end());
+    std::vector<Value> arity_diagnostics;
+    adjust_arity(vm, callee, adjusted, arity_diagnostics, value.source);
+    std::vector<Value> macro_emissions;
+    if (callee.invoke(vm, adjusted, macro_emissions, value.source)) {
+      Evaluation result;
+      result.interrupted = true;
+      result.error = extract_error(vm, macro_emissions, value.source);
+      return result;
+    }
+    std::vector<Value> macro_values;
+    std::vector<Value> macro_diagnostics;
+    split_emissions(vm, macro_emissions, macro_values, macro_diagnostics);
+    Evaluation result;
+    result.diagnostics = std::move(arity_diagnostics);
+    for (const Value& macro_value : macro_values) {
+      Evaluation expanded = evaluate_node(vm, macro_value);
+      if (expanded.interrupted) {
+        return expanded;
+      }
+      result.values.insert(result.values.end(), expanded.values.begin(), expanded.values.end());
+      result.diagnostics.insert(result.diagnostics.end(), expanded.diagnostics.begin(),
+                                expanded.diagnostics.end());
+    }
+    result.diagnostics.insert(result.diagnostics.end(), macro_diagnostics.begin(),
+                              macro_diagnostics.end());
+    return result;
+  }
   std::vector<Value> args;
   std::vector<Value> field_diagnostics;
   std::optional<Value> first_error;
@@ -99,22 +131,12 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
     result.error = *first_error;
     return result;
   }
-  if (const auto function = vm.functions.find(symbol); function != vm.functions.end()) {
+  const auto function = vm.functions.find(symbol);
+  if (function != vm.functions.end()) {
     const Function& callee = function->second;
     std::vector<Value> adjusted = args;
     std::vector<Value> arity_diagnostics;
-    if (adjusted.size() < callee.lower) {
-      while (adjusted.size() < callee.lower) {
-        adjusted.push_back(Value::nil(value.source));
-      }
-      arity_diagnostics.push_back(
-          make_diagnostic(vm, vm.warn_symbol, "not enough arguments", value.source));
-    }
-    if (callee.upper != VARIADIC && adjusted.size() > callee.upper) {
-      adjusted.resize(callee.upper);
-      arity_diagnostics.push_back(
-          make_diagnostic(vm, vm.warn_symbol, "too many arguments", value.source));
-    }
+    adjust_arity(vm, callee, adjusted, arity_diagnostics, value.source);
     std::vector<Value> function_emissions;
     const bool interrupted = callee.invoke(vm, adjusted, function_emissions, value.source);
     if (interrupted) {
@@ -152,6 +174,20 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   return result;
 }
 
+}
+
+bool is_diagnostic(const VM& vm, const Value& value) {
+  return is_symbol(value, vm.warn_symbol) || is_symbol(value, vm.error_symbol);
+}
+
+void split_emissions(const VM& vm, const std::vector<Value>& emissions, std::vector<Value>& values,
+                     std::vector<Value>& diagnostics) {
+  std::size_t split = emissions.size();
+  while (split > 0 && is_diagnostic(vm, emissions[split - 1])) {
+    --split;
+  }
+  values.assign(emissions.begin(), emissions.begin() + static_cast<std::ptrdiff_t>(split));
+  diagnostics.assign(emissions.begin() + static_cast<std::ptrdiff_t>(split), emissions.end());
 }
 
 bool evaluate_value(VM& vm, const Value& value, std::vector<Value>& emissions) {

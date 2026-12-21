@@ -2,6 +2,7 @@
 
 #include <hazar/fixed_string.hpp>
 #include <hazar/vm.hpp>
+#include <hazar/vm/eval.hpp>
 
 #include <array>
 #include <cmath>
@@ -19,10 +20,12 @@ namespace vm {
 namespace builtins {
 namespace {
 
-Function make_function(std::uint32_t lower, std::uint32_t upper, NativeFunction implementation) {
+Function make_function(std::uint32_t lower, std::uint32_t upper, NativeFunction implementation,
+                       bool is_macro = false) {
   Function function;
   function.lower = lower;
   function.upper = upper;
+  function.is_macro = is_macro;
   function.implementation = std::move(implementation);
   return function;
 }
@@ -214,6 +217,42 @@ bool var_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
   return false;
 }
 
+bool do_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions, SourceLocation) {
+  std::vector<Value> last_values;
+  std::vector<Value> diagnostics;
+  for (const Value& arg : args) {
+    std::vector<Value> result;
+    if (eval::evaluate_value(vm, arg, result)) {
+      emissions = std::move(result);
+      return true;
+    }
+    std::vector<Value> values;
+    std::vector<Value> arg_diagnostics;
+    eval::split_emissions(vm, result, values, arg_diagnostics);
+    last_values = std::move(values);
+    diagnostics.insert(diagnostics.end(), arg_diagnostics.begin(), arg_diagnostics.end());
+  }
+  emissions.insert(emissions.end(), last_values.begin(), last_values.end());
+  emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+  return false;
+}
+
+bool quiet_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions, SourceLocation) {
+  if (args.empty()) {
+    return false;
+  }
+  std::vector<Value> result;
+  if (eval::evaluate_value(vm, args.front(), result)) {
+    emissions = std::move(result);
+    return true;
+  }
+  std::vector<Value> values;
+  std::vector<Value> diagnostics;
+  eval::split_emissions(vm, result, values, diagnostics);
+  emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+  return false;
+}
+
 Function make_constructor_wrap(SymbolId ctor_symbol) {
   return make_function(1, VARIADIC,
                        [ctor_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
@@ -279,6 +318,8 @@ void register_functions(VM& vm) {
   (void)vm.define_function("div", make_arithmetic_function<fixed_string("div")>());
   (void)vm.define_function("let", make_function(2, 2, let_function));
   (void)vm.define_function("var", make_function(1, 1, var_function));
+  (void)vm.define_function("do", make_function(1, VARIADIC, do_function, true));
+  (void)vm.define_function("quiet", make_function(1, 1, quiet_function, true));
   vm.let_symbol = vm.intern("let");
   vm.var_symbol = vm.intern("var");
 }

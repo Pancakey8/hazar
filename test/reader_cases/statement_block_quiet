@@ -1,0 +1,4 @@
+:: quiet
+let x = 1
+add(x, 2)
+::

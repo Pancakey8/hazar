@@ -65,8 +65,14 @@ private:
   bool handler_failed_flag = false;
   std::optional<std::size_t> active_escape_start;
 
+  struct StatementStart {
+    std::size_t length;
+    std::vector<std::string> flags;
+  };
+
   void read_document(VM& vm, std::vector<Value>& emissions);
-  void read_statement_block(VM& vm, std::vector<Value>& emissions);
+  std::optional<StatementStart> statement_start();
+  void read_statement_block(VM& vm, std::vector<Value>& emissions, const StatementStart& start);
   bool read_wrap_content(VM& vm, std::vector<Value>& content, std::vector<Value>& warnings,
                          std::string_view closing);
   bool try_wrap_escape(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
