@@ -64,12 +64,39 @@ Value Value::from_object(Object* input, SourceLocation location) {
   return value;
 }
 
+Value Value::from_symbol(SymbolId input, SourceLocation location) {
+  Value value;
+  value.type = ValueType::SYMBOL;
+  value.symbol = input;
+  value.source = location;
+  return value;
+}
+
+Value Value::from_prototype(Prototype* input, SourceLocation location) {
+  Value value;
+  value.type = ValueType::PROTOTYPE;
+  value.prototype = input;
+  value.source = location;
+  return value;
+}
+
+Value Value::from_closure(Closure* input, SourceLocation location) {
+  Value value;
+  value.type = ValueType::CLOSURE;
+  value.closure = input;
+  value.source = location;
+  return value;
+}
+
 bool Value::is_nil() const { return type == ValueType::NIL; }
 bool Value::is_bool() const { return type == ValueType::BOOL; }
 bool Value::is_int() const { return type == ValueType::INT; }
 bool Value::is_float() const { return type == ValueType::FLOAT; }
 bool Value::is_string() const { return type == ValueType::STRING; }
 bool Value::is_object() const { return type == ValueType::OBJECT; }
+bool Value::is_symbol() const { return type == ValueType::SYMBOL; }
+bool Value::is_prototype() const { return type == ValueType::PROTOTYPE; }
+bool Value::is_closure() const { return type == ValueType::CLOSURE; }
 
 String* String::create(std::string_view value) {
   void* storage = ::operator new(sizeof(String) + value.size());
@@ -111,6 +138,63 @@ std::span<const Value> Object::fields() const {
   return std::span<const Value>(base, static_cast<std::size_t>(field_count));
 }
 
+void* Buffer::data() { return this + 1; }
+
+const void* Buffer::data() const { return this + 1; }
+
+std::span<Value> Prototype::text() {
+  auto* base = reinterpret_cast<Value*>(this + 1);
+  return std::span<Value>(base, static_cast<std::size_t>(text_count));
+}
+
+std::span<const Value> Prototype::text() const {
+  const auto* base = reinterpret_cast<const Value*>(this + 1);
+  return std::span<const Value>(base, static_cast<std::size_t>(text_count));
+}
+
+std::span<Capture> Prototype::capture_list() {
+  auto* base = static_cast<Capture*>(captures->data());
+  return std::span<Capture>(base, static_cast<std::size_t>(capture_count));
+}
+
+std::span<const Capture> Prototype::capture_list() const {
+  const auto* base = static_cast<const Capture*>(captures->data());
+  return std::span<const Capture>(base, static_cast<std::size_t>(capture_count));
+}
+
+bool Upvalue::is_open() const { return location != &closed; }
+
+Value& Upvalue::value() { return *location; }
+
+const Value& Upvalue::value() const { return *location; }
+
+void Upvalue::close() {
+  if (is_open()) {
+    closed = *location;
+    location = &closed;
+  }
+}
+
+std::span<Value> Closure::text() {
+  auto* base = reinterpret_cast<Value*>(this + 1);
+  return std::span<Value>(base, static_cast<std::size_t>(text_count));
+}
+
+std::span<const Value> Closure::text() const {
+  const auto* base = reinterpret_cast<const Value*>(this + 1);
+  return std::span<const Value>(base, static_cast<std::size_t>(text_count));
+}
+
+std::span<Upvalue*> Closure::captures() {
+  auto* base = static_cast<Upvalue**>(upvalues->data());
+  return std::span<Upvalue*>(base, static_cast<std::size_t>(capture_count));
+}
+
+std::span<Upvalue* const> Closure::captures() const {
+  const auto* base = static_cast<Upvalue* const*>(upvalues->data());
+  return std::span<Upvalue* const>(base, static_cast<std::size_t>(capture_count));
+}
+
 Heap::~Heap() {
   GCHeader* current = head;
   while (current != nullptr) {
@@ -135,6 +219,39 @@ String* Heap::allocate_string(std::string_view value) {
 
 Object* Heap::allocate_object(SymbolId symbol, std::uint32_t field_count) {
   Object* result = Object::create(symbol, field_count);
+  register_header(&result->header);
+  return result;
+}
+
+Buffer* Heap::allocate_buffer(std::size_t size) {
+  void* storage = ::operator new(sizeof(Buffer) + size);
+  auto* result = new (storage) Buffer{GCHeader{false, GcType::BUFFER, nullptr}};
+  register_header(&result->header);
+  return result;
+}
+
+Prototype* Heap::allocate_prototype(std::uint32_t capture_count, std::span<const Value> text) {
+  void* storage =
+      ::operator new(sizeof(Prototype) + sizeof(Value) * static_cast<std::size_t>(text.size()));
+  auto* result = new (storage) Prototype{GCHeader{false, GcType::PROTOTYPE, nullptr}, capture_count,
+                                         nullptr, static_cast<std::uint32_t>(text.size())};
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    std::construct_at(&result->text()[i], text[i]);
+  }
+  result->captures = allocate_buffer(sizeof(Capture) * static_cast<std::size_t>(capture_count));
+  register_header(&result->header);
+  return result;
+}
+
+Closure* Heap::allocate_closure(std::uint32_t capture_count, std::span<const Value> text) {
+  void* storage =
+      ::operator new(sizeof(Closure) + sizeof(Value) * static_cast<std::size_t>(text.size()));
+  auto* result = new (storage) Closure{GCHeader{false, GcType::CLOSURE, nullptr}, capture_count,
+                                       nullptr, static_cast<std::uint32_t>(text.size())};
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    std::construct_at(&result->text()[i], text[i]);
+  }
+  result->upvalues = allocate_buffer(sizeof(Upvalue*) * static_cast<std::size_t>(capture_count));
   register_header(&result->header);
   return result;
 }
@@ -228,6 +345,22 @@ void write_value(const Value& value, std::span<const std::string> symbol_names, 
     } else {
       write_escaped_string(value.string->view(), out);
     }
+    break;
+  case ValueType::SYMBOL:
+    out << "\\sym(";
+    if (value.symbol < symbol_names.size()) {
+      out << symbol_names[value.symbol];
+    } else {
+      out << "<unknown:" << value.symbol << '>';
+    }
+    out << ')';
+    break;
+  case ValueType::PROTOTYPE:
+    out << "\\prototype(" << (value.prototype == nullptr ? 0 : value.prototype->capture_count)
+        << ")";
+    break;
+  case ValueType::CLOSURE:
+    out << "\\closure(" << (value.closure == nullptr ? 0 : value.closure->capture_count) << ')';
     break;
   case ValueType::OBJECT:
     if (value.object == nullptr) {

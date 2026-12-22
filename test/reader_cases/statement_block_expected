@@ -1,1 +1,1 @@
-\do(\let("x", 1), \let("y", \add(\var("x"), 2)), \let("z", \let("inner", "nested")))
+\do(\let(\sym(x), 1), \let(\sym(y), \add(\sym(x), 2)), \let(\sym(z), \let(\sym(inner), "nested")))

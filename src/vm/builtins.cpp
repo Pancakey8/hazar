@@ -54,13 +54,6 @@ bool emit_error(VM& vm, std::vector<Value>& emissions, std::string_view message,
   return true;
 }
 
-std::string string_argument(const Value& value) {
-  if (!value.is_string() || value.string == nullptr) {
-    return {};
-  }
-  return std::string(value.string->view());
-}
-
 bool all_numbers(std::span<Value> args) {
   for (const Value& arg : args) {
     if (!arg.is_int() && !arg.is_float()) {
@@ -179,42 +172,15 @@ template <FixedString Operation> Function make_arithmetic_function() {
       });
 }
 
-bool let_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
-                  SourceLocation location) {
-  if (args.size() != 2) {
-    return emit_error(vm, emissions, "let expects two arguments", location);
-  }
-  if (!args[0].is_string() || args[0].string == nullptr) {
-    return emit_error(vm, emissions, "let expects a string name", location);
-  }
-  const std::string name = string_argument(args[0]);
-  const SymbolId symbol = vm.intern(name);
-  if (vm.variables.contains(symbol)) {
-    return emit_error(vm, emissions, "variable already defined", location);
-  }
-  vm.variables.emplace(symbol, args[1]);
-  emissions.push_back(args[1]);
-  return false;
-}
-
-bool var_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
-                  SourceLocation location) {
+bool call_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                   SourceLocation location) {
   if (args.size() != 1) {
-    return emit_error(vm, emissions, "var expects one argument", location);
+    return emit_error(vm, emissions, "call expects one argument", location);
   }
-  if (!args[0].is_string() || args[0].string == nullptr) {
-    return emit_error(vm, emissions, "var expects a string name", location);
+  if (!args[0].is_closure() || args[0].closure == nullptr) {
+    return emit_error(vm, emissions, "call expects a closure", location);
   }
-  const std::string name = string_argument(args[0]);
-  const SymbolId symbol = vm.intern(name);
-  const auto it = vm.variables.find(symbol);
-  if (it != vm.variables.end()) {
-    emissions.push_back(it->second);
-    return false;
-  }
-  emissions.push_back(Value::nil(location));
-  emit_warning(vm, emissions, "unresolved variable", location);
-  return false;
+  return eval::invoke_closure(vm, args[0].closure, emissions, location);
 }
 
 bool do_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions, SourceLocation) {
@@ -316,12 +282,11 @@ void register_functions(VM& vm) {
   (void)vm.define_function("sub", make_arithmetic_function<fixed_string("sub")>());
   (void)vm.define_function("mult", make_arithmetic_function<fixed_string("mult")>());
   (void)vm.define_function("div", make_arithmetic_function<fixed_string("div")>());
-  (void)vm.define_function("let", make_function(2, 2, let_function));
-  (void)vm.define_function("var", make_function(1, 1, var_function));
+  (void)vm.define_function("call", make_function(1, 1, call_function));
   (void)vm.define_function("do", make_function(1, VARIADIC, do_function, true));
   (void)vm.define_function("quiet", make_function(1, 1, quiet_function, true));
   vm.let_symbol = vm.intern("let");
-  vm.var_symbol = vm.intern("var");
+  vm.block_symbol = vm.intern("block");
 }
 
 void register_escapes(VM& vm) {

@@ -1,0 +1,5 @@
+\when(true) {
+  let x = 3
+  add(x, 5)
+}
+\call { 1 2 }

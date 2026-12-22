@@ -1,0 +1,4 @@
+\when(\sym(true), \block(\let(\sym(x), 3), \add(\sym(x), 5)))
+"\n"
+\call(\block(1, 2))
+"\n"

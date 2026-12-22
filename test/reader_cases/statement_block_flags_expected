@@ -1,1 +1,1 @@
-\quiet(\do(\warn("Unused flag: unknown"), \let("x", 1), \add(\var("x"), 2)))
+\quiet(\do(\warn("Unused flag: unknown"), \let(\sym(x), 1), \add(\sym(x), 2)))

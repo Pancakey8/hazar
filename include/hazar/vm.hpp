@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <span>
 #include <string>
@@ -21,9 +23,17 @@ struct ReadingHandler {
   Function handler;
 };
 
+struct CallFrame {
+  std::size_t binding_top = 0;
+  std::size_t capture_count = 0;
+};
+
 struct VM {
   Heap heap;
-  std::vector<Value> stack;
+  std::deque<Binding> bindings;
+  std::vector<CallFrame> call_stack;
+  Upvalue* open_upvalues = nullptr;
+  std::deque<Upvalue> upvalue_pool;
   std::vector<std::string> symbol_names;
   std::unordered_map<std::string, SymbolId> symbol_ids;
   std::unordered_map<SymbolId, Value> variables;
@@ -35,7 +45,7 @@ struct VM {
   std::optional<SymbolId> error_symbol;
   std::optional<SymbolId> warn_symbol;
   std::optional<SymbolId> let_symbol;
-  std::optional<SymbolId> var_symbol;
+  std::optional<SymbolId> block_symbol;
 
   explicit VM(std::string source);
 
@@ -47,6 +57,17 @@ struct VM {
   bool define_function(std::string_view name, Function function);
   std::optional<SymbolId> define_ctor(std::string_view name);
   std::optional<SymbolId> ctor_symbol(std::string_view name) const;
+
+  std::size_t frame_start() const;
+  void push_frame(std::size_t capture_count = 0);
+  void pop_frame();
+  void push_binding(SymbolId symbol, Value value);
+  bool declare_binding(SymbolId symbol, Value value);
+  std::optional<Value> lookup_binding(SymbolId symbol) const;
+  Value* find_binding_in_frame(std::size_t frame, SymbolId symbol);
+  Upvalue* capture_upvalue(Value* location, SymbolId symbol);
+  Upvalue* capture_closed(SymbolId symbol, Value value, bool resolved = true);
+  void close_upvalues(std::size_t top);
 };
 
 }

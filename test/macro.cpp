@@ -13,6 +13,23 @@
 
 namespace {
 
+std::string run(hazar::VM& vm) {
+  std::vector<hazar::Value> ast;
+  vm.reader.read(vm, ast);
+  std::vector<hazar::Value> emissions;
+  (void)hazar::vm::eval::evaluate(vm, ast, emissions);
+  std::ostringstream output;
+  hazar::pretty_print(emissions, vm.symbols(), output);
+  return output.str();
+}
+
+void report(const std::string& name, const std::string& expected, const std::string& actual) {
+  std::cerr << name << " mismatch\n"
+            << "--- expected ---\n"
+            << expected << "--- actual ---\n"
+            << actual << "----------------\n";
+}
+
 bool run_quote_macro_test() {
   hazar::VM vm{"\\quote(add(1, 2))"};
   hazar::Function quote;
@@ -32,18 +49,38 @@ bool run_quote_macro_test() {
   if (!vm.define_function("quote", std::move(quote))) {
     return false;
   }
-  std::vector<hazar::Value> ast;
-  vm.reader.read(vm, ast);
-  std::vector<hazar::Value> emissions;
-  (void)hazar::vm::eval::evaluate(vm, ast, emissions);
-  std::ostringstream output;
-  hazar::pretty_print(emissions, vm.symbols(), output);
   const std::string expected = "\\warn(\\add(1, 2))\n";
-  if (output.str() != expected) {
-    std::cerr << "quote macro test mismatch\n"
-              << "--- expected ---\n"
-              << expected << "--- actual ---\n"
-              << output.str() << "----------------\n";
+  const std::string actual = run(vm);
+  if (actual != expected) {
+    report("quote macro", expected, actual);
+    return false;
+  }
+  return true;
+}
+
+bool run_declare_over_test() {
+  hazar::VM vm{"::\nlet x = 5\n::\n\\call {\n  foo()\n  add(x, 3)\n}\n"};
+  const hazar::SymbolId x = vm.intern("x");
+  const hazar::SymbolId let_symbol = vm.intern("let");
+  hazar::Function foo;
+  foo.lower = 0;
+  foo.upper = 0;
+  foo.is_macro = true;
+  foo.implementation = hazar::NativeFunction(
+      [x, let_symbol](hazar::VM& vm, std::span<hazar::Value>, std::vector<hazar::Value>& emissions,
+                      hazar::SourceLocation call_site) -> bool {
+        const std::array<hazar::Value, 2> fields{hazar::Value::from_symbol(x),
+                                                 hazar::Value::from_int(7)};
+        emissions.push_back(vm.make_object(let_symbol, fields, call_site));
+        return false;
+      });
+  if (!vm.define_function("foo", std::move(foo))) {
+    return false;
+  }
+  const std::string expected = "10\n\"\\n\"\n";
+  const std::string actual = run(vm);
+  if (actual != expected) {
+    report("declare-over macro", expected, actual);
     return false;
   }
   return true;
@@ -52,10 +89,19 @@ bool run_quote_macro_test() {
 }
 
 int main() {
-  if (!run_quote_macro_test()) {
-    std::cerr << "1 test(s) failed\n";
+  std::size_t passed = 0;
+  std::size_t failed = 0;
+  for (const auto& test : {run_quote_macro_test, run_declare_over_test}) {
+    if (test()) {
+      ++passed;
+    } else {
+      ++failed;
+    }
+  }
+  if (failed > 0) {
+    std::cerr << failed << " test(s) failed\n";
     return 1;
   }
-  std::cout << "1 test(s) passed\n";
+  std::cout << passed << " test(s) passed\n";
   return 0;
 }

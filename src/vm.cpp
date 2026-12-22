@@ -6,7 +6,10 @@
 
 namespace hazar {
 
-VM::VM(std::string source) : reader(std::move(source)) { vm::builtins::register_builtins(*this); }
+VM::VM(std::string source) : reader(std::move(source)) {
+  call_stack.push_back(CallFrame{});
+  vm::builtins::register_builtins(*this);
+}
 
 SymbolId VM::intern(std::string_view name) {
   std::string key(name);
@@ -65,6 +68,108 @@ std::optional<SymbolId> VM::ctor_symbol(std::string_view name) const {
     return std::nullopt;
   }
   return ids->second;
+}
+
+std::size_t VM::frame_start() const {
+  if (call_stack.empty()) {
+    return 0;
+  }
+  return call_stack.back().binding_top;
+}
+
+void VM::push_frame(std::size_t capture_count) {
+  call_stack.push_back(CallFrame{bindings.size(), capture_count});
+}
+
+void VM::pop_frame() {
+  if (call_stack.empty()) {
+    return;
+  }
+  const std::size_t top = call_stack.back().binding_top;
+  close_upvalues(top);
+  bindings.resize(top);
+  call_stack.pop_back();
+}
+
+void VM::push_binding(SymbolId symbol, Value value) { bindings.push_back(Binding{symbol, value}); }
+
+bool VM::declare_binding(SymbolId symbol, Value value) {
+  const CallFrame& frame = call_stack.back();
+  const std::size_t start = frame.binding_top + frame.capture_count;
+  for (std::size_t i = bindings.size(); i > start; --i) {
+    if (bindings[i - 1].symbol == symbol) {
+      return false;
+    }
+  }
+  bindings.push_back(Binding{symbol, value});
+  return true;
+}
+
+std::optional<Value> VM::lookup_binding(SymbolId symbol) const {
+  const std::size_t start = frame_start();
+  for (std::size_t i = bindings.size(); i > start; --i) {
+    if (bindings[i - 1].symbol == symbol) {
+      return bindings[i - 1].value;
+    }
+  }
+  const auto global = variables.find(symbol);
+  if (global != variables.end()) {
+    return global->second;
+  }
+  return std::nullopt;
+}
+
+Value* VM::find_binding_in_frame(std::size_t frame, SymbolId symbol) {
+  if (frame >= call_stack.size()) {
+    return nullptr;
+  }
+  const std::size_t start = call_stack[frame].binding_top;
+  const std::size_t end =
+      frame + 1 < call_stack.size() ? call_stack[frame + 1].binding_top : bindings.size();
+  for (std::size_t i = end; i > start; --i) {
+    if (bindings[i - 1].symbol == symbol) {
+      return &bindings[i - 1].value;
+    }
+  }
+  return nullptr;
+}
+
+Upvalue* VM::capture_upvalue(Value* location, SymbolId symbol) {
+  for (Upvalue* upvalue = open_upvalues; upvalue != nullptr; upvalue = upvalue->next) {
+    if (upvalue->location == location) {
+      return upvalue;
+    }
+  }
+  upvalue_pool.push_back(Upvalue{symbol, location, Value::nil(), open_upvalues, true});
+  open_upvalues = &upvalue_pool.back();
+  return open_upvalues;
+}
+
+Upvalue* VM::capture_closed(SymbolId symbol, Value value, bool resolved) {
+  upvalue_pool.push_back(Upvalue{symbol, nullptr, value, nullptr, resolved});
+  Upvalue* upvalue = &upvalue_pool.back();
+  upvalue->location = &upvalue->closed;
+  return upvalue;
+}
+
+void VM::close_upvalues(std::size_t top) {
+  Upvalue** link = &open_upvalues;
+  while (*link != nullptr) {
+    Upvalue* upvalue = *link;
+    bool below = false;
+    for (std::size_t i = top; i < bindings.size(); ++i) {
+      if (upvalue->location == &bindings[i].value) {
+        below = true;
+        break;
+      }
+    }
+    if (below) {
+      upvalue->close();
+      *link = upvalue->next;
+    } else {
+      link = &upvalue->next;
+    }
+  }
 }
 
 }

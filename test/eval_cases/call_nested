@@ -1,0 +1,13 @@
+::
+let z = 11
+::
+
+::
+let x = add(3, 5)
+add(x, call {
+  let y = 5
+  call {
+    add(x, y, z)
+  }
+})
+::

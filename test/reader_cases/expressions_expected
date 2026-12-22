@@ -2,6 +2,6 @@
 3.14
 "hi\n"
 "\\"
-\var("name")
+\sym(name)
 \add(1, 2)
-\let("x", 42)
+\let(\sym(x), 42)

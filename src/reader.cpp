@@ -473,11 +473,23 @@ bool Reader::parse_statement(VM& vm, std::vector<Value>& emissions) {
     return true;
   }
   restore_state(saved);
+  if (parse_comment()) {
+    return true;
+  }
+  restore_state(saved);
   if (parse_expression(vm, emissions)) {
     return true;
   }
   restore_state(saved);
   return false;
+}
+
+bool Reader::parse_comment() {
+  if (at_end() || peek() != '#') {
+    return false;
+  }
+  skip_to_line_end();
+  return true;
 }
 
 bool Reader::parse_let_statement(VM& vm, std::vector<Value>& emissions) {
@@ -509,7 +521,7 @@ bool Reader::parse_let_statement(VM& vm, std::vector<Value>& emissions) {
   }
   const SourceLocation location = make_location(saved.position, position);
   const Value name_value =
-      Value::from_string(vm.heap.allocate_string(*name), make_location(name_start, name_end));
+      Value::from_symbol(vm.intern(*name), make_location(name_start, name_end));
   const std::array<Value, 2> fields{name_value, expression.front()};
   emissions.push_back(make_ctor(vm, "let", fields, location));
   emissions.insert(emissions.end(), expression.begin() + 1, expression.end());
@@ -561,11 +573,13 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
     return false;
   }
   const std::size_t name_end = position;
+  std::vector<Value> args;
+  std::vector<Value> warnings;
+  bool has_parens = false;
   if (!at_end() && peek() == '(') {
+    has_parens = true;
     advance(1);
     skip_ws();
-    std::vector<Value> args;
-    std::vector<Value> warnings;
     if (!at_end() && peek() == ')') {
       advance(1);
     } else {
@@ -595,15 +609,48 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
         return false;
       }
     }
-    emissions.push_back(make_ctor(vm, *name, std::span<const Value>(args.data(), args.size()),
-                                  make_location(start, position)));
-    emissions.insert(emissions.end(), warnings.begin(), warnings.end());
+  }
+  const State before_body = save_state();
+  while (!at_end() && (peek() == ' ' || peek() == '\t')) {
+    advance(1);
+  }
+  bool has_body = false;
+  if (!at_end() && peek() == '{') {
+    has_body = true;
+    advance(1);
+    std::vector<Value> statements;
+    while (true) {
+      skip_ws();
+      if (at_end()) {
+        restore_state(saved);
+        return false;
+      }
+      if (peek() == '}') {
+        advance(1);
+        break;
+      }
+      std::vector<Value> statement;
+      if (!parse_statement(vm, statement)) {
+        restore_state(saved);
+        return false;
+      }
+      statements.insert(statements.end(), statement.begin(), statement.end());
+    }
+    if (!statements.empty()) {
+      args.push_back(make_ctor(vm, "block",
+                               std::span<const Value>(statements.data(), statements.size()),
+                               make_location(start, position)));
+    }
+  } else {
+    restore_state(before_body);
+  }
+  if (!has_parens && !has_body) {
+    emissions.push_back(Value::from_symbol(vm.intern(*name), make_location(start, name_end)));
     return true;
   }
-  const Value name_value =
-      Value::from_string(vm.heap.allocate_string(*name), make_location(start, name_end));
-  const std::array<Value, 1> fields{name_value};
-  emissions.push_back(make_ctor(vm, "var", fields, make_location(start, name_end)));
+  emissions.push_back(make_ctor(vm, *name, std::span<const Value>(args.data(), args.size()),
+                                make_location(start, position)));
+  emissions.insert(emissions.end(), warnings.begin(), warnings.end());
   return true;
 }
 

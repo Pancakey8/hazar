@@ -15,6 +15,9 @@ using SymbolId = std::uint32_t;
 enum class GcType : std::uint8_t {
   STRING,
   OBJECT,
+  BUFFER,
+  PROTOTYPE,
+  CLOSURE,
 };
 
 struct GCHeader {
@@ -30,6 +33,9 @@ enum class ValueType : std::uint8_t {
   FLOAT,
   STRING,
   OBJECT,
+  SYMBOL,
+  PROTOTYPE,
+  CLOSURE,
 };
 
 struct SourceLocation {
@@ -40,6 +46,8 @@ struct SourceLocation {
 
 struct String;
 struct Object;
+struct Prototype;
+struct Closure;
 
 struct Value {
   ValueType type;
@@ -49,6 +57,9 @@ struct Value {
     double floating;
     String* string;
     Object* object;
+    SymbolId symbol;
+    Prototype* prototype;
+    Closure* closure;
   };
   SourceLocation source;
 
@@ -58,6 +69,9 @@ struct Value {
   static Value from_float(double value, SourceLocation location = {});
   static Value from_string(String* value, SourceLocation location = {});
   static Value from_object(Object* value, SourceLocation location = {});
+  static Value from_symbol(SymbolId value, SourceLocation location = {});
+  static Value from_prototype(Prototype* value, SourceLocation location = {});
+  static Value from_closure(Closure* value, SourceLocation location = {});
 
   bool is_nil() const;
   bool is_bool() const;
@@ -65,6 +79,9 @@ struct Value {
   bool is_float() const;
   bool is_string() const;
   bool is_object() const;
+  bool is_symbol() const;
+  bool is_prototype() const;
+  bool is_closure() const;
 };
 
 static_assert(sizeof(Value) == 24);
@@ -92,6 +109,60 @@ struct Object {
   std::span<const Value> fields() const;
 };
 
+struct Buffer {
+  GCHeader header;
+
+  void* data();
+  const void* data() const;
+};
+
+struct Binding {
+  SymbolId symbol;
+  Value value;
+};
+
+struct Capture {
+  SymbolId symbol;
+  std::uint32_t scopes_up;
+};
+
+struct Prototype {
+  GCHeader header;
+  std::uint32_t capture_count;
+  Buffer* captures;
+  std::uint32_t text_count;
+
+  std::span<Value> text();
+  std::span<const Value> text() const;
+  std::span<Capture> capture_list();
+  std::span<const Capture> capture_list() const;
+};
+
+struct Upvalue {
+  SymbolId symbol;
+  Value* location;
+  Value closed;
+  Upvalue* next;
+  bool resolved = true;
+
+  bool is_open() const;
+  Value& value();
+  const Value& value() const;
+  void close();
+};
+
+struct Closure {
+  GCHeader header;
+  std::uint32_t capture_count;
+  Buffer* upvalues;
+  std::uint32_t text_count;
+
+  std::span<Value> text();
+  std::span<const Value> text() const;
+  std::span<Upvalue*> captures();
+  std::span<Upvalue* const> captures() const;
+};
+
 class Heap {
 public:
   Heap() = default;
@@ -104,6 +175,9 @@ public:
   void register_header(GCHeader* header);
   String* allocate_string(std::string_view value);
   Object* allocate_object(SymbolId symbol, std::uint32_t field_count);
+  Buffer* allocate_buffer(std::size_t size);
+  Prototype* allocate_prototype(std::uint32_t capture_count, std::span<const Value> text);
+  Closure* allocate_closure(std::uint32_t capture_count, std::span<const Value> text);
 
 private:
   GCHeader* head = nullptr;

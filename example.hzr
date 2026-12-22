@@ -1,6 +1,11 @@
-= Lol it works
-
 :: quiet
 let x = 3
-add(nil, 2)
+let z = 8
 ::
+\add(x, call {
+  let x = 5
+  call {
+    add(x, z)
+  }
+})
+\x
