@@ -16,7 +16,6 @@ enum class GcType : std::uint8_t {
   STRING,
   OBJECT,
   BUFFER,
-  PROTOTYPE,
   CLOSURE,
 };
 
@@ -34,7 +33,6 @@ enum class ValueType : std::uint8_t {
   STRING,
   OBJECT,
   SYMBOL,
-  PROTOTYPE,
   CLOSURE,
 };
 
@@ -46,7 +44,6 @@ struct SourceLocation {
 
 struct String;
 struct Object;
-struct Prototype;
 struct Closure;
 
 struct Value {
@@ -58,7 +55,6 @@ struct Value {
     String* string;
     Object* object;
     SymbolId symbol;
-    Prototype* prototype;
     Closure* closure;
   };
   SourceLocation source;
@@ -70,7 +66,6 @@ struct Value {
   static Value from_string(String* value, SourceLocation location = {});
   static Value from_object(Object* value, SourceLocation location = {});
   static Value from_symbol(SymbolId value, SourceLocation location = {});
-  static Value from_prototype(Prototype* value, SourceLocation location = {});
   static Value from_closure(Closure* value, SourceLocation location = {});
 
   bool is_nil() const;
@@ -80,7 +75,6 @@ struct Value {
   bool is_string() const;
   bool is_object() const;
   bool is_symbol() const;
-  bool is_prototype() const;
   bool is_closure() const;
 };
 
@@ -121,23 +115,6 @@ struct Binding {
   Value value;
 };
 
-struct Capture {
-  SymbolId symbol;
-  std::uint32_t scopes_up;
-};
-
-struct Prototype {
-  GCHeader header;
-  std::uint32_t capture_count;
-  Buffer* captures;
-  std::uint32_t text_count;
-
-  std::span<Value> text();
-  std::span<const Value> text() const;
-  std::span<Capture> capture_list();
-  std::span<const Capture> capture_list() const;
-};
-
 struct Upvalue {
   SymbolId symbol;
   Value* location;
@@ -176,7 +153,6 @@ public:
   String* allocate_string(std::string_view value);
   Object* allocate_object(SymbolId symbol, std::uint32_t field_count);
   Buffer* allocate_buffer(std::size_t size);
-  Prototype* allocate_prototype(std::uint32_t capture_count, std::span<const Value> text);
   Closure* allocate_closure(std::uint32_t capture_count, std::span<const Value> text);
 
 private:

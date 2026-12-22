@@ -72,14 +72,6 @@ Value Value::from_symbol(SymbolId input, SourceLocation location) {
   return value;
 }
 
-Value Value::from_prototype(Prototype* input, SourceLocation location) {
-  Value value;
-  value.type = ValueType::PROTOTYPE;
-  value.prototype = input;
-  value.source = location;
-  return value;
-}
-
 Value Value::from_closure(Closure* input, SourceLocation location) {
   Value value;
   value.type = ValueType::CLOSURE;
@@ -95,7 +87,6 @@ bool Value::is_float() const { return type == ValueType::FLOAT; }
 bool Value::is_string() const { return type == ValueType::STRING; }
 bool Value::is_object() const { return type == ValueType::OBJECT; }
 bool Value::is_symbol() const { return type == ValueType::SYMBOL; }
-bool Value::is_prototype() const { return type == ValueType::PROTOTYPE; }
 bool Value::is_closure() const { return type == ValueType::CLOSURE; }
 
 String* String::create(std::string_view value) {
@@ -141,26 +132,6 @@ std::span<const Value> Object::fields() const {
 void* Buffer::data() { return this + 1; }
 
 const void* Buffer::data() const { return this + 1; }
-
-std::span<Value> Prototype::text() {
-  auto* base = reinterpret_cast<Value*>(this + 1);
-  return std::span<Value>(base, static_cast<std::size_t>(text_count));
-}
-
-std::span<const Value> Prototype::text() const {
-  const auto* base = reinterpret_cast<const Value*>(this + 1);
-  return std::span<const Value>(base, static_cast<std::size_t>(text_count));
-}
-
-std::span<Capture> Prototype::capture_list() {
-  auto* base = static_cast<Capture*>(captures->data());
-  return std::span<Capture>(base, static_cast<std::size_t>(capture_count));
-}
-
-std::span<const Capture> Prototype::capture_list() const {
-  const auto* base = static_cast<const Capture*>(captures->data());
-  return std::span<const Capture>(base, static_cast<std::size_t>(capture_count));
-}
 
 bool Upvalue::is_open() const { return location != &closed; }
 
@@ -226,19 +197,6 @@ Object* Heap::allocate_object(SymbolId symbol, std::uint32_t field_count) {
 Buffer* Heap::allocate_buffer(std::size_t size) {
   void* storage = ::operator new(sizeof(Buffer) + size);
   auto* result = new (storage) Buffer{GCHeader{false, GcType::BUFFER, nullptr}};
-  register_header(&result->header);
-  return result;
-}
-
-Prototype* Heap::allocate_prototype(std::uint32_t capture_count, std::span<const Value> text) {
-  void* storage =
-      ::operator new(sizeof(Prototype) + sizeof(Value) * static_cast<std::size_t>(text.size()));
-  auto* result = new (storage) Prototype{GCHeader{false, GcType::PROTOTYPE, nullptr}, capture_count,
-                                         nullptr, static_cast<std::uint32_t>(text.size())};
-  for (std::size_t i = 0; i < text.size(); ++i) {
-    std::construct_at(&result->text()[i], text[i]);
-  }
-  result->captures = allocate_buffer(sizeof(Capture) * static_cast<std::size_t>(capture_count));
   register_header(&result->header);
   return result;
 }
@@ -354,10 +312,6 @@ void write_value(const Value& value, std::span<const std::string> symbol_names, 
       out << "<unknown:" << value.symbol << '>';
     }
     out << ')';
-    break;
-  case ValueType::PROTOTYPE:
-    out << "\\prototype(" << (value.prototype == nullptr ? 0 : value.prototype->capture_count)
-        << ")";
     break;
   case ValueType::CLOSURE:
     out << "\\closure(" << (value.closure == nullptr ? 0 : value.closure->capture_count) << ')';
