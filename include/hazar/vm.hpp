@@ -25,9 +25,15 @@ struct ReadingHandler {
 
 struct CallFrame {
   std::size_t binding_top = 0;
+  std::size_t function_top = 0;
   std::size_t capture_count = 0;
   std::uint64_t work_id = NO_WORK;
   Closure* closure = nullptr;
+};
+
+struct FunctionBinding {
+  SymbolId symbol;
+  Function function;
 };
 
 struct Work {
@@ -44,6 +50,7 @@ struct ResolvedWorkCapture {
 struct VM {
   Heap heap;
   std::deque<Binding> bindings;
+  std::deque<FunctionBinding> function_bindings;
   std::vector<CallFrame> call_stack;
   std::vector<Work> work_stack;
   std::uint64_t next_work_id = 1;
@@ -71,6 +78,9 @@ struct VM {
   std::optional<SymbolId> array_symbol;
   std::optional<SymbolId> defun_symbol;
   std::optional<SymbolId> defmacro_symbol;
+  std::optional<SymbolId> set_symbol;
+  std::optional<SymbolId> match_symbol;
+  std::optional<SymbolId> any_symbol;
 
   explicit VM(std::string source);
 
@@ -94,10 +104,13 @@ struct VM {
   std::optional<Work> find_work_newer_than(SymbolId symbol, std::uint64_t work_id) const;
   std::optional<Work> find_work_generation(SymbolId symbol, std::uint64_t generation) const;
   std::optional<ResolvedWorkCapture> find_work_capture(SymbolId symbol) const;
-  void push_binding(SymbolId symbol, Value value);
+  bool declare_function(SymbolId symbol, Function function);
+  const Function* lookup_function(SymbolId symbol) const;
+  void push_binding(SymbolId symbol, Value value, Upvalue* upvalue = nullptr);
   bool declare_binding(SymbolId symbol, Value value);
+  bool assign_binding(SymbolId symbol, Value value);
   std::optional<Value> lookup_binding(SymbolId symbol) const;
-  Value* find_binding_in_frame(std::size_t frame, SymbolId symbol);
+  Binding* find_binding_in_frame(std::size_t frame, SymbolId symbol);
   Upvalue* capture_upvalue(Value* location, SymbolId symbol);
   Upvalue* capture_closed(SymbolId symbol, Value value, bool resolved = true);
   void close_upvalues(std::size_t top);

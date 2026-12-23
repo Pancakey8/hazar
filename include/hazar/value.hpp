@@ -49,6 +49,7 @@ struct String;
 struct Object;
 struct Closure;
 struct Array;
+struct Upvalue;
 
 struct Value {
   ValueType type;
@@ -143,6 +144,7 @@ struct WorkCapture {
 struct Binding {
   SymbolId symbol;
   Value value;
+  Upvalue* upvalue = nullptr;
 };
 
 struct Upvalue {
@@ -263,6 +265,16 @@ private:
   void mark() const;
   void link(GCRoot*& head);
 };
+
+enum class ValueOrder : std::uint8_t {
+  LESS,
+  EQUAL,
+  GREATER,
+  INCOMPARABLE,
+};
+
+bool values_equal(const Value& left, const Value& right);
+ValueOrder compare_values(const Value& left, const Value& right);
 
 void pretty_print(const std::vector<Value>& values, std::span<const std::string> symbol_names,
                   std::ostream& out, bool show_locations = false, std::string_view source = {});

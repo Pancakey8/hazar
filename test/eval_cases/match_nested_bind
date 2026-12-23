@@ -1,0 +1,7 @@
+::
+let value = array(bold("deep"))
+match value {
+  array(bold(text)) -> { text },
+  _ -> { "no" }
+}
+::

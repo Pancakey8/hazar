@@ -1,0 +1,8 @@
+::
+let i = 0
+while(less(i, 3)) {
+  emit i
+  i = add(i, 1)
+}
+i
+::

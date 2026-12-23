@@ -1,0 +1,9 @@
+::
+fun outer() {
+  fun add(a, b) {
+    sub(a, b)
+  }
+  add(5, 2)
+}
+outer()
+::

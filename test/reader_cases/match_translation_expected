@@ -1,0 +1,1 @@
+\do(\match(\sym(foo), \true, \block("True value"), \nil, \block("Null value"), -5, \block("Negative five"), "test", \block("Test case"), \array(-3, \sym(y), \any()), \block(\let(\sym(z), \sym(y))), \bold(\sym(text)), \block(\emit("Got bold: "), \sym(text)), \any(), \block("Anything else")))

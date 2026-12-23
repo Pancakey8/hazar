@@ -1,0 +1,9 @@
+::
+let x = 1
+call {
+  call {
+    x = add(x, 4)
+  }
+}
+x
+::

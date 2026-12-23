@@ -1,0 +1,13 @@
+::
+let i = 0
+break: {
+  forever {
+    i = add(i, 1)
+    match i {
+      3 -> { exit @break },
+      _ -> {}
+    }
+  }
+}
+i
+::

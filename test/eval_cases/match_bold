@@ -1,0 +1,12 @@
+::
+let foo = bold("hi")
+match foo {
+  true -> { "True value" },
+  nil -> { "Null value" },
+  -5 -> { "Negative five" },
+  "test" -> { "Test case" },
+  array(-3, y, ..) -> { let z = y },
+  bold(text) -> { emit "Got bold: " text },
+  _ -> { "Anything else" }
+}
+::

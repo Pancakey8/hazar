@@ -1,28 +1,13 @@
 ::
-fun foo(x) {
-  bar: {
-    call(x)
-  }
-  emit "End of foo"
-}
-::
+let i = 0
 
-First case:
-::
-bar: @{
-  emit foo {
-    exit bar
+while(less(i, 10)) {
+  i = add(i, 1)
+  match eq(i, 8) {
+    true -> {
+      exit @break
+    },
+    _ -> { i }
   }
 }
-emit "End of block"
-::
-
-Second case:
-::
-bar: @{
-  emit foo {
-    exit @bar
-  }
-}
-emit "End of block"
 ::

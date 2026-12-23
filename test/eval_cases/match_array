@@ -1,0 +1,7 @@
+::
+let foo = array(-3, 42, 99)
+match foo {
+  array(-3, y, ..) -> { let z = y },
+  _ -> { "no" }
+}
+::

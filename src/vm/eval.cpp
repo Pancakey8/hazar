@@ -120,6 +120,22 @@ struct TouchScan {
     return false;
   }
 
+  static void collect_binders(const VM& vm, const Value& pattern, std::vector<SymbolId>& out) {
+    if (pattern.is_symbol()) {
+      out.push_back(pattern.symbol);
+      return;
+    }
+    if (!pattern.is_object() || pattern.object == nullptr) {
+      return;
+    }
+    if (vm.any_symbol && pattern.object->ctor_symbol == *vm.any_symbol) {
+      return;
+    }
+    for (const Value& field : pattern.object->fields()) {
+      collect_binders(vm, field, out);
+    }
+  }
+
   void record_work(WorkCapture capture) {
     if (!has_work(capture.symbol)) {
       works.push_back(capture);
@@ -188,6 +204,19 @@ struct TouchScan {
       }
       return;
     }
+    if (vm.match_symbol && symbol == *vm.match_symbol) {
+      if (fields.empty()) {
+        return;
+      }
+      scan(fields[0], depth, capture_work);
+      for (std::size_t i = 1; i + 1 < fields.size(); i += 2) {
+        scopes.emplace_back();
+        collect_binders(vm, fields[i], scopes.back());
+        scan(fields[i + 1], depth + 1, capture_work);
+        scopes.pop_back();
+      }
+      return;
+    }
     if (vm.label_symbol && symbol == *vm.label_symbol) {
       if (!fields.empty() && fields[0].is_symbol()) {
         work_scopes.emplace_back();
@@ -216,8 +245,11 @@ struct TouchScan {
 
   Upvalue* resolve(SymbolId symbol) {
     for (std::size_t f = frame_index + 1; f > 0; --f) {
-      if (Value* found = vm.find_binding_in_frame(f - 1, symbol)) {
-        return vm.capture_upvalue(found, symbol);
+      if (Binding* found = vm.find_binding_in_frame(f - 1, symbol)) {
+        if (found->upvalue != nullptr) {
+          return found->upvalue;
+        }
+        return vm.capture_upvalue(&found->value, symbol);
       }
     }
     const auto global = vm.variables.find(symbol);
@@ -285,6 +317,42 @@ Evaluation evaluate_let(VM& vm, const Value& node) {
   if (rhs.status.is_interrupt()) {
     result.diagnostics.push_back(rhs.error);
   }
+  return result;
+}
+
+Evaluation evaluate_set(VM& vm, const Value& node) {
+  const std::span<Value> fields = node.object->fields();
+  if (fields.size() != 2) {
+    return make_error(vm, "set expects two arguments", node.source);
+  }
+  if (!fields[0].is_symbol()) {
+    return make_error(vm, "set expects a symbol name", node.source);
+  }
+  Evaluation rhs = evaluate_node(vm, fields[1]);
+  if (rhs.status.is_exit()) {
+    return rhs;
+  }
+  Value assigned = Value::nil(fields[1].source);
+  if (!rhs.status.is_interrupt() && !rhs.values.empty()) {
+    assigned = rhs.values.front();
+  }
+  GCRoot assigned_root(vm.heap, assigned);
+  std::vector<Value> diagnostics = std::move(rhs.diagnostics);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  if (!vm.assign_binding(fields[0].symbol, assigned)) {
+    if (!vm.declare_binding(fields[0].symbol, assigned)) {
+      return make_error(vm, "variable already defined", node.source);
+    }
+    std::string message = "variable not defined: ";
+    message.append(vm.symbol_name(fields[0].symbol));
+    diagnostics.push_back(make_diagnostic(vm, vm.warn_symbol, message, node.source));
+  }
+  if (rhs.status.is_interrupt()) {
+    diagnostics.push_back(rhs.error);
+  }
+  Evaluation result;
+  result.values.push_back(assigned);
+  result.diagnostics = std::move(diagnostics);
   return result;
 }
 
@@ -487,6 +555,132 @@ Evaluation evaluate_label(VM& vm, const Value& node) {
   return body;
 }
 
+bool is_any_pattern(const VM& vm, const Value& value) {
+  return vm.any_symbol && value.is_object() && value.object != nullptr &&
+         value.object->ctor_symbol == *vm.any_symbol;
+}
+
+bool match_pattern(VM& vm, const Value& pattern, const Value& value,
+                   std::vector<Binding>& bindings);
+
+template <typename Accessor>
+bool match_sequence(VM& vm, std::span<const Value> patterns, std::size_t count, Accessor accessor,
+                    std::vector<Binding>& bindings) {
+  const bool rest = !patterns.empty() && is_any_pattern(vm, patterns.back());
+  const std::size_t fixed = rest ? patterns.size() - 1 : patterns.size();
+  if (rest ? count < fixed : count != fixed) {
+    return false;
+  }
+  for (std::size_t i = 0; i < fixed; ++i) {
+    if (!match_pattern(vm, patterns[i], accessor(i), bindings)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool match_pattern(VM& vm, const Value& pattern, const Value& value,
+                   std::vector<Binding>& bindings) {
+  if (pattern.is_symbol()) {
+    bindings.push_back(Binding{pattern.symbol, value});
+    return true;
+  }
+  if (!pattern.is_object() || pattern.object == nullptr) {
+    return values_equal(pattern, value);
+  }
+  const SymbolId symbol = pattern.object->ctor_symbol;
+  const std::span<Value> fields = pattern.object->fields();
+  if (vm.any_symbol && symbol == *vm.any_symbol) {
+    return true;
+  }
+  if (vm.array_symbol && symbol == *vm.array_symbol) {
+    if (!value.is_array() || value.array == nullptr) {
+      return false;
+    }
+    const std::span<Value> elements = value.array->elements();
+    return match_sequence(
+        vm, fields, elements.size(), [&](std::size_t index) { return elements[index]; }, bindings);
+  }
+  if (!value.is_object() || value.object == nullptr || value.object->ctor_symbol != symbol) {
+    return false;
+  }
+  const std::span<Value> object_fields = value.object->fields();
+  return match_sequence(
+      vm, fields, object_fields.size(), [&](std::size_t index) { return object_fields[index]; },
+      bindings);
+}
+
+Evaluation evaluate_match_body(VM& vm, const Value& body, SourceLocation location) {
+  if (!is_ctor(body, vm.block_symbol)) {
+    return evaluate_node(vm, body);
+  }
+  Evaluation touched = evaluate_block(vm, body);
+  if (!touched.status.is_normal() || touched.values.size() != 1 ||
+      !touched.values[0].is_closure() || touched.values[0].closure == nullptr) {
+    return touched;
+  }
+  std::vector<Value> touched_diagnostics = std::move(touched.diagnostics);
+  GCRoot touched_diagnostics_root(vm.heap, &touched_diagnostics);
+  std::vector<Value> emitted;
+  GCRoot emitted_root(vm.heap, &emitted);
+  const Result status =
+      invoke_closure(vm, touched.values[0].closure, emitted, location, *vm.match_symbol);
+  std::vector<Value> values;
+  std::vector<Value> diagnostics;
+  GCRoot values_root(vm.heap, &values);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  split_emissions(vm, emitted, values, diagnostics);
+  Evaluation result;
+  result.status = status;
+  result.values = std::move(values);
+  result.diagnostics = std::move(touched_diagnostics);
+  result.diagnostics.insert(result.diagnostics.end(), diagnostics.begin(), diagnostics.end());
+  if (status.is_interrupt()) {
+    result.error = extract_error(vm, emitted, location);
+  }
+  return result;
+}
+
+Evaluation evaluate_match(VM& vm, const Value& node) {
+  const std::span<Value> fields = node.object->fields();
+  if (fields.empty()) {
+    return make_error(vm, "match expects a value", node.source);
+  }
+  if ((fields.size() - 1) % 2 != 0) {
+    return make_error(vm, "match expects pattern and body pairs", node.source);
+  }
+  Evaluation subject = evaluate_node(vm, fields[0]);
+  if (!subject.status.is_normal()) {
+    return subject;
+  }
+  Value value = subject.values.empty() ? Value::nil(fields[0].source) : subject.values.back();
+  GCRoot value_root(vm.heap, value);
+  std::vector<Value> subject_diagnostics = std::move(subject.diagnostics);
+  GCRoot subject_diagnostics_root(vm.heap, &subject_diagnostics);
+  for (std::size_t i = 1; i + 1 < fields.size(); i += 2) {
+    std::vector<Binding> branch_bindings;
+    if (!match_pattern(vm, fields[i], value, branch_bindings)) {
+      continue;
+    }
+    const std::size_t top = vm.bindings.size();
+    for (const Binding& binding : branch_bindings) {
+      vm.push_binding(binding.symbol, binding.value);
+    }
+    Evaluation branch = evaluate_match_body(vm, fields[i + 1], node.source);
+    vm.close_upvalues(top);
+    vm.bindings.resize(top);
+    branch.diagnostics.insert(branch.diagnostics.begin(), subject_diagnostics.begin(),
+                              subject_diagnostics.end());
+    return branch;
+  }
+  Evaluation result;
+  result.values.push_back(Value::nil(node.source));
+  result.diagnostics = std::move(subject_diagnostics);
+  result.diagnostics.push_back(
+      make_diagnostic(vm, vm.warn_symbol, "no matching match branch", node.source));
+  return result;
+}
+
 Evaluation evaluate_node(VM& vm, const Value& value) {
   if (value.is_symbol()) {
     return evaluate_symbol(vm, value);
@@ -497,6 +691,12 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
     return result;
   }
   const SymbolId symbol = value.object->ctor_symbol;
+  if (vm.set_symbol && symbol == *vm.set_symbol) {
+    return evaluate_set(vm, value);
+  }
+  if (vm.match_symbol && symbol == *vm.match_symbol) {
+    return evaluate_match(vm, value);
+  }
   if (vm.let_symbol && symbol == *vm.let_symbol) {
     return evaluate_let(vm, value);
   }
@@ -518,9 +718,9 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   if (vm.label_symbol && symbol == *vm.label_symbol) {
     return evaluate_label(vm, value);
   }
-  const auto macro = vm.functions.find(symbol);
-  if (macro != vm.functions.end() && macro->second.is_macro) {
-    const Function& callee = macro->second;
+  const Function* macro = vm.lookup_function(symbol);
+  if (macro != nullptr && macro->is_macro) {
+    const Function& callee = *macro;
     const std::span<Value> fields = value.object->fields();
     std::vector<Value> adjusted(fields.begin(), fields.end());
     GCRoot adjusted_root(vm.heap, &adjusted);
@@ -596,9 +796,9 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
     result.error = first_error;
     return result;
   }
-  const auto function = vm.functions.find(symbol);
-  if (function != vm.functions.end()) {
-    const Function& callee = function->second;
+  const Function* function = vm.lookup_function(symbol);
+  if (function != nullptr) {
+    const Function& callee = *function;
     std::vector<Value> adjusted = args;
     GCRoot adjusted_root(vm.heap, &adjusted);
     std::vector<Value> arity_diagnostics;
@@ -692,7 +892,7 @@ Result invoke_closure_text(VM& vm, Closure* closure, std::vector<Value>& emissio
   const std::uint64_t work_id = vm.call_stack.back().work_id;
   for (Upvalue* upvalue : closure->captures()) {
     if (upvalue->resolved) {
-      vm.push_binding(upvalue->symbol, upvalue->value());
+      vm.push_binding(upvalue->symbol, upvalue->value(), upvalue);
     }
   }
   for (std::size_t i = 0; i < parameters.size(); ++i) {

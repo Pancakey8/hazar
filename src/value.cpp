@@ -99,6 +99,91 @@ bool Value::is_symbol() const { return type == ValueType::SYMBOL; }
 bool Value::is_closure() const { return type == ValueType::CLOSURE; }
 bool Value::is_array() const { return type == ValueType::ARRAY; }
 
+namespace {
+
+bool is_number(const Value& value) { return value.is_int() || value.is_float(); }
+
+double as_double(const Value& value) {
+  return value.is_float() ? value.floating : static_cast<double>(value.integer);
+}
+
+}
+
+bool values_equal(const Value& left, const Value& right) {
+  if (is_number(left) || is_number(right)) {
+    if (!is_number(left) || !is_number(right)) {
+      return false;
+    }
+    if (left.is_float() || right.is_float()) {
+      return as_double(left) == as_double(right);
+    }
+    return left.integer == right.integer;
+  }
+  if (left.type != right.type) {
+    return false;
+  }
+  switch (left.type) {
+  case ValueType::NIL:
+    return true;
+  case ValueType::BOOL:
+    return left.boolean == right.boolean;
+  case ValueType::STRING:
+    if (left.string == nullptr || right.string == nullptr) {
+      return left.string == right.string;
+    }
+    return left.string->view() == right.string->view();
+  case ValueType::SYMBOL:
+    return left.symbol == right.symbol;
+  case ValueType::OBJECT:
+    return left.object == right.object;
+  case ValueType::CLOSURE:
+    return left.closure == right.closure;
+  case ValueType::ARRAY:
+    return left.array == right.array;
+  case ValueType::INT:
+  case ValueType::FLOAT:
+    return false;
+  }
+  return false;
+}
+
+ValueOrder compare_values(const Value& left, const Value& right) {
+  if (is_number(left) && is_number(right)) {
+    if (left.is_float() || right.is_float()) {
+      const double a = as_double(left);
+      const double b = as_double(right);
+      if (a < b) {
+        return ValueOrder::LESS;
+      }
+      if (a > b) {
+        return ValueOrder::GREATER;
+      }
+      if (a == b) {
+        return ValueOrder::EQUAL;
+      }
+      return ValueOrder::INCOMPARABLE;
+    }
+    if (left.integer < right.integer) {
+      return ValueOrder::LESS;
+    }
+    if (left.integer > right.integer) {
+      return ValueOrder::GREATER;
+    }
+    return ValueOrder::EQUAL;
+  }
+  if (left.is_string() && right.is_string() && left.string != nullptr && right.string != nullptr) {
+    const int comparison = left.string->view().compare(right.string->view());
+    if (comparison < 0) {
+      return ValueOrder::LESS;
+    }
+    if (comparison > 0) {
+      return ValueOrder::GREATER;
+    }
+    return ValueOrder::EQUAL;
+  }
+  return ValueOrder::INCOMPARABLE;
+}
+
 String* String::create(std::string_view value) {
   void* storage = ::operator new(sizeof(String) + value.size());
   auto* result = new (storage) String{

@@ -1,0 +1,9 @@
+::
+fun outer() {
+  macro twice(x) {
+    add(x, x)
+  }
+  twice(4)
+}
+outer()
+::

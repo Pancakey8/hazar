@@ -1,0 +1,7 @@
+::
+fun inc(x) {
+  x = add(x, 1)
+  x
+}
+inc(4)
+::

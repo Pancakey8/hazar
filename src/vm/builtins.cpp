@@ -94,6 +94,52 @@ std::int64_t saturating_mul(std::int64_t a, std::int64_t b, bool& overflow) {
   return result;
 }
 
+Result eq_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                   SourceLocation location) {
+  (void)vm;
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "eq expects two arguments", location);
+  }
+  emissions.push_back(Value::from_bool(values_equal(args[0], args[1]), location));
+  return Result::normal();
+}
+
+enum class OrderOperation {
+  LESS,
+  GREATER,
+  LESS_EQUAL,
+  GREATER_EQUAL,
+};
+
+template <OrderOperation Operation>
+Result compare_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                        SourceLocation location) {
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "comparison expects two arguments", location);
+  }
+  const ValueOrder order = compare_values(args[0], args[1]);
+  bool result = false;
+  bool incomparable = false;
+  if (order == ValueOrder::INCOMPARABLE) {
+    const bool numeric_pair =
+        (args[0].is_int() || args[0].is_float()) && (args[1].is_int() || args[1].is_float());
+    incomparable = !numeric_pair;
+  } else if constexpr (Operation == OrderOperation::LESS) {
+    result = order == ValueOrder::LESS;
+  } else if constexpr (Operation == OrderOperation::GREATER) {
+    result = order == ValueOrder::GREATER;
+  } else if constexpr (Operation == OrderOperation::LESS_EQUAL) {
+    result = order == ValueOrder::LESS || order == ValueOrder::EQUAL;
+  } else {
+    result = order == ValueOrder::GREATER || order == ValueOrder::EQUAL;
+  }
+  emissions.push_back(Value::from_bool(result, location));
+  if (incomparable) {
+    emit_warning(vm, emissions, "incomparable types", location);
+  }
+  return Result::normal();
+}
+
 template <FixedString Operation> Function make_arithmetic_function() {
   return make_function(
       2, VARIADIC,
@@ -250,6 +296,16 @@ Result array_function(VM& vm, std::span<Value> args, std::vector<Value>& emissio
   return Result::normal();
 }
 
+Result any_function(VM& vm, std::span<Value>, std::vector<Value>& emissions,
+                    SourceLocation location) {
+  static std::uint64_t counter = 0;
+  std::string name = "any";
+  name.append(std::to_string(counter));
+  ++counter;
+  emissions.push_back(Value::from_symbol(vm.intern(name), location));
+  return Result::normal();
+}
+
 bool array_argument(const Value& value) { return value.is_array() && value.array != nullptr; }
 
 Result at_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
@@ -311,6 +367,122 @@ Result pop_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions
   return Result::normal();
 }
 
+Result forever_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                        SourceLocation location, SymbolId work_symbol) {
+  if (args.size() != 1 || !args[0].is_closure() || args[0].closure == nullptr) {
+    return emit_error(vm, emissions, "forever expects a closure", location);
+  }
+  std::vector<Value> diagnostics;
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  for (;;) {
+    std::vector<Value> iteration;
+    GCRoot iteration_root(vm.heap, &iteration);
+    const Result status =
+        eval::invoke_closure(vm, args[0].closure, iteration, location, work_symbol);
+    std::vector<Value> values;
+    std::vector<Value> iteration_diagnostics;
+    GCRoot values_root(vm.heap, &values);
+    GCRoot iteration_diagnostics_root(vm.heap, &iteration_diagnostics);
+    eval::split_emissions(vm, iteration, values, iteration_diagnostics);
+    emissions.insert(emissions.end(), values.begin(), values.end());
+    diagnostics.insert(diagnostics.end(), iteration_diagnostics.begin(),
+                       iteration_diagnostics.end());
+    if (!status.is_normal()) {
+      emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+      return status;
+    }
+  }
+}
+
+Result loop_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                     SourceLocation location) {
+  if (args.size() != 1) {
+    return emit_error(vm, emissions, "loop expects one argument", location);
+  }
+  const SymbolId break_symbol = vm.intern("break");
+  const SymbolId continue_symbol = vm.intern("continue");
+  const SymbolId call_symbol = vm.intern("call");
+  const SymbolId forever_symbol = vm.intern("forever");
+  std::vector<Value> built;
+  GCRoot built_root(vm.heap, &built);
+  {
+    const std::array<Value, 1> fields{args[0]};
+    built.push_back(vm.make_object(call_symbol, fields, location));
+  }
+  {
+    const std::array<Value, 1> fields{built.back()};
+    built.push_back(vm.make_object(*vm.block_symbol, fields, location));
+  }
+  {
+    const std::array<Value, 2> fields{Value::from_symbol(continue_symbol), built.back()};
+    built.push_back(vm.make_object(*vm.label_symbol, fields, location));
+  }
+  {
+    const std::array<Value, 1> fields{built.back()};
+    built.push_back(vm.make_object(*vm.block_symbol, fields, location));
+  }
+  {
+    const std::array<Value, 1> fields{built.back()};
+    built.push_back(vm.make_object(forever_symbol, fields, location));
+  }
+  {
+    const std::array<Value, 1> fields{built.back()};
+    built.push_back(vm.make_object(*vm.block_symbol, fields, location));
+  }
+  {
+    const std::array<Value, 2> fields{Value::from_symbol(break_symbol), built.back()};
+    built.push_back(vm.make_object(*vm.label_symbol, fields, location));
+  }
+  emissions.push_back(built.back());
+  return Result::normal();
+}
+
+Result while_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "while expects a condition and a closure", location);
+  }
+  const SymbolId break_symbol = vm.intern("break");
+  const SymbolId call_symbol = vm.intern("call");
+  const SymbolId loop_symbol = vm.intern("loop");
+  std::vector<Value> built;
+  GCRoot built_root(vm.heap, &built);
+  {
+    const std::array<Value, 2> fields{Value::from_symbol(break_symbol), Value::from_bool(true)};
+    built.push_back(vm.make_object(*vm.exit_symbol, fields, location));
+  }
+  {
+    const std::array<Value, 1> fields{built.back()};
+    built.push_back(vm.make_object(*vm.block_symbol, fields, location));
+  }
+  const Value exit_block = built.back();
+  built.push_back(vm.make_object(*vm.any_symbol, {}, location));
+  const Value any_pattern = built.back();
+  {
+    const std::array<Value, 1> fields{args[1]};
+    built.push_back(vm.make_object(call_symbol, fields, location));
+  }
+  {
+    const std::array<Value, 1> fields{built.back()};
+    built.push_back(vm.make_object(*vm.block_symbol, fields, location));
+  }
+  const Value call_block = built.back();
+  const std::array<Value, 7> match_fields{
+      args[0],   Value::from_bool(false), exit_block, Value::nil(), exit_block, any_pattern,
+      call_block};
+  built.push_back(vm.make_object(*vm.match_symbol, match_fields, location));
+  {
+    const std::array<Value, 1> fields{built.back()};
+    built.push_back(vm.make_object(*vm.block_symbol, fields, location));
+  }
+  {
+    const std::array<Value, 1> fields{built.back()};
+    built.push_back(vm.make_object(loop_symbol, fields, location));
+  }
+  emissions.push_back(built.back());
+  return Result::normal();
+}
+
 bool read_symbol_array(VM& vm, const Value& value, std::vector<SymbolId>& out) {
   if (value.is_array() && value.array != nullptr) {
     for (const Value& element : value.array->elements()) {
@@ -364,18 +536,8 @@ Result define_function_macro(VM& vm, std::span<Value> args, std::vector<Value>& 
     message.append(vm.symbol_name(name));
     return emit_error(vm, emissions, message, location);
   }
-  if (vm.functions.contains(name)) {
-    std::string message = "function already defined: ";
-    message.append(vm.symbol_name(name));
-    return emit_error(vm, emissions, message, location);
-  }
   if (vm.ctors.contains(name)) {
     std::string message = "constructor already defined: ";
-    message.append(vm.symbol_name(name));
-    return emit_error(vm, emissions, message, location);
-  }
-  if (vm.call_stack.size() > 1) {
-    std::string message = "function cannot be defined inside a function: ";
     message.append(vm.symbol_name(name));
     return emit_error(vm, emissions, message, location);
   }
@@ -415,6 +577,20 @@ Result define_function_macro(VM& vm, std::span<Value> args, std::vector<Value>& 
   function.upper = static_cast<std::uint32_t>(parameters.size());
   function.is_macro = is_macro;
   function.implementation = UserFunction{closure.closure, parameters};
+  if (vm.call_stack.size() > 1) {
+    function.name = name;
+    if (!vm.declare_function(name, std::move(function))) {
+      std::string message = "function already defined: ";
+      message.append(vm.symbol_name(name));
+      return emit_error(vm, emissions, message, location);
+    }
+    return Result::normal();
+  }
+  if (vm.functions.contains(name)) {
+    std::string message = "function already defined: ";
+    message.append(vm.symbol_name(name));
+    return emit_error(vm, emissions, message, location);
+  }
   if (!vm.define_function(vm.symbol_name(name), std::move(function), false)) {
     std::string message = "cannot define function: ";
     message.append(vm.symbol_name(name));
@@ -484,6 +660,19 @@ void register_constructors(VM& vm) {
 }
 
 void register_functions(VM& vm) {
+  vm.let_symbol = vm.intern("let");
+  vm.block_symbol = vm.intern("block");
+  vm.rawblock_symbol = vm.intern("rawblock");
+  vm.emit_symbol = vm.intern("emit");
+  vm.throw_symbol = vm.intern("throw");
+  vm.exit_symbol = vm.intern("exit");
+  vm.label_symbol = vm.intern("label");
+  vm.array_symbol = vm.intern("array");
+  vm.defun_symbol = vm.intern("defun");
+  vm.defmacro_symbol = vm.intern("defmacro");
+  vm.set_symbol = vm.intern("set");
+  vm.match_symbol = vm.intern("match");
+  vm.any_symbol = vm.intern("any");
   (void)vm.define_function("add", make_arithmetic_function<fixed_string("add")>());
   (void)vm.define_function("sub", make_arithmetic_function<fixed_string("sub")>());
   (void)vm.define_function("mult", make_arithmetic_function<fixed_string("mult")>());
@@ -499,19 +688,28 @@ void register_functions(VM& vm) {
   (void)vm.define_function("do", make_function(1, VARIADIC, do_function, true));
   (void)vm.define_function("quiet", make_function(1, 1, quiet_function, true));
   (void)vm.define_function("array", make_function(0, VARIADIC, array_function));
+  (void)vm.define_function("any", make_function(0, 0, any_function));
+  const SymbolId forever_symbol = vm.intern("forever");
+  (void)vm.define_function(
+      "forever",
+      make_function(1, 1,
+                    [forever_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                     SourceLocation location) -> Result {
+                      return forever_function(vm, args, emissions, location, forever_symbol);
+                    }));
+  (void)vm.define_function("loop", make_function(1, 1, loop_function, true));
+  (void)vm.define_function("while", make_function(2, 2, while_function, true));
+  (void)vm.define_function("eq", make_function(2, 2, eq_function));
+  (void)vm.define_function("less", make_function(2, 2, compare_function<OrderOperation::LESS>));
+  (void)vm.define_function("greater",
+                           make_function(2, 2, compare_function<OrderOperation::GREATER>));
+  (void)vm.define_function("less_eq",
+                           make_function(2, 2, compare_function<OrderOperation::LESS_EQUAL>));
+  (void)vm.define_function("greater_eq",
+                           make_function(2, 2, compare_function<OrderOperation::GREATER_EQUAL>));
   (void)vm.define_function("at", make_function(2, 2, at_function));
   (void)vm.define_function("push", make_function(2, 2, push_function));
   (void)vm.define_function("pop", make_function(1, 1, pop_function));
-  vm.let_symbol = vm.intern("let");
-  vm.block_symbol = vm.intern("block");
-  vm.rawblock_symbol = vm.intern("rawblock");
-  vm.emit_symbol = vm.intern("emit");
-  vm.throw_symbol = vm.intern("throw");
-  vm.exit_symbol = vm.intern("exit");
-  vm.label_symbol = vm.intern("label");
-  vm.array_symbol = vm.intern("array");
-  vm.defun_symbol = vm.intern("defun");
-  vm.defmacro_symbol = vm.intern("defmacro");
   (void)vm.define_function("defun",
                            make_function(
                                4, 4,

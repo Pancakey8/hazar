@@ -1,0 +1,7 @@
+::
+fun outer() {
+  fun inner() {}
+  fun inner() {}
+}
+outer()
+::

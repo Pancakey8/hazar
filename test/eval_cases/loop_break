@@ -1,0 +1,11 @@
+::
+let i = 0
+loop {
+  i = add(i, 1)
+  match i {
+    3 -> { exit @break },
+    _ -> { emit i }
+  }
+}
+i
+::

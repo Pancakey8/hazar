@@ -58,8 +58,8 @@ bool VM::define_function(std::string_view name, Function function, bool redefine
 
 bool VM::is_special_operator(SymbolId symbol) const {
   const std::initializer_list<std::optional<SymbolId>> specials = {
-      let_symbol,  block_symbol, rawblock_symbol, emit_symbol,  throw_symbol,
-      exit_symbol, label_symbol, array_symbol,    defun_symbol, defmacro_symbol,
+      let_symbol,   block_symbol, rawblock_symbol, emit_symbol,     throw_symbol, exit_symbol,
+      label_symbol, array_symbol, defun_symbol,    defmacro_symbol, set_symbol,   match_symbol,
   };
   for (const std::optional<SymbolId>& special : specials) {
     if (special && *special == symbol) {
@@ -95,6 +95,15 @@ void VM::mark_roots(Heap& target) const {
   }
   for (const Binding& binding : bindings) {
     target.mark_value(binding.value);
+    if (binding.upvalue != nullptr) {
+      target.mark_value(binding.upvalue->value());
+    }
+  }
+  for (const FunctionBinding& binding : function_bindings) {
+    const auto* user = std::get_if<UserFunction>(&binding.function.implementation);
+    if (user != nullptr && user->body != nullptr) {
+      target.mark_header(&user->body->header);
+    }
   }
   for (Upvalue* upvalue = open_upvalues; upvalue != nullptr; upvalue = upvalue->next) {
     if (upvalue->location != nullptr) {
@@ -137,6 +146,7 @@ void VM::pop_top_work() {
     const std::size_t top = call_stack.back().binding_top;
     close_upvalues(top);
     bindings.resize(top);
+    function_bindings.resize(call_stack.back().function_top);
     call_stack.pop_back();
   }
   work_stack.pop_back();
@@ -144,7 +154,8 @@ void VM::pop_top_work() {
 
 void VM::push_frame(std::optional<SymbolId> work_symbol, std::size_t capture_count) {
   const std::uint64_t id = push_work(work_symbol);
-  call_stack.push_back(CallFrame{bindings.size(), capture_count, id, nullptr});
+  call_stack.push_back(
+      CallFrame{bindings.size(), function_bindings.size(), capture_count, id, nullptr});
 }
 
 void VM::pop_frame() {
@@ -158,6 +169,7 @@ void VM::pop_frame() {
   const std::size_t top = call_stack.back().binding_top;
   close_upvalues(top);
   bindings.resize(top);
+  function_bindings.resize(call_stack.back().function_top);
   call_stack.pop_back();
   if (!work_stack.empty() && work_stack.back().id == id) {
     work_stack.pop_back();
@@ -208,7 +220,36 @@ std::optional<ResolvedWorkCapture> VM::find_work_capture(SymbolId symbol) const 
   return std::nullopt;
 }
 
-void VM::push_binding(SymbolId symbol, Value value) { bindings.push_back(Binding{symbol, value}); }
+bool VM::declare_function(SymbolId symbol, Function function) {
+  if (is_special_operator(symbol) || ctors.contains(symbol)) {
+    return false;
+  }
+  const std::size_t start = call_stack.empty() ? 0 : call_stack.back().function_top;
+  for (std::size_t i = function_bindings.size(); i > start; --i) {
+    if (function_bindings[i - 1].symbol == symbol) {
+      return false;
+    }
+  }
+  function_bindings.push_back(FunctionBinding{symbol, std::move(function)});
+  return true;
+}
+
+const Function* VM::lookup_function(SymbolId symbol) const {
+  for (auto it = function_bindings.rbegin(); it != function_bindings.rend(); ++it) {
+    if (it->symbol == symbol) {
+      return &it->function;
+    }
+  }
+  const auto found = functions.find(symbol);
+  if (found != functions.end()) {
+    return &found->second;
+  }
+  return nullptr;
+}
+
+void VM::push_binding(SymbolId symbol, Value value, Upvalue* upvalue) {
+  bindings.push_back(Binding{symbol, value, upvalue});
+}
 
 bool VM::declare_binding(SymbolId symbol, Value value) {
   const CallFrame& frame = call_stack.back();
@@ -222,11 +263,33 @@ bool VM::declare_binding(SymbolId symbol, Value value) {
   return true;
 }
 
+bool VM::assign_binding(SymbolId symbol, Value value) {
+  const std::size_t start = frame_start();
+  for (std::size_t i = bindings.size(); i > start; --i) {
+    Binding& binding = bindings[i - 1];
+    if (binding.symbol != symbol) {
+      continue;
+    }
+    binding.value = value;
+    if (binding.upvalue != nullptr) {
+      binding.upvalue->value() = value;
+    }
+    return true;
+  }
+  const auto global = variables.find(symbol);
+  if (global != variables.end()) {
+    global->second = value;
+    return true;
+  }
+  return false;
+}
+
 std::optional<Value> VM::lookup_binding(SymbolId symbol) const {
   const std::size_t start = frame_start();
   for (std::size_t i = bindings.size(); i > start; --i) {
-    if (bindings[i - 1].symbol == symbol) {
-      return bindings[i - 1].value;
+    const Binding& binding = bindings[i - 1];
+    if (binding.symbol == symbol) {
+      return binding.upvalue != nullptr ? binding.upvalue->value() : binding.value;
     }
   }
   const auto global = variables.find(symbol);
@@ -236,7 +299,7 @@ std::optional<Value> VM::lookup_binding(SymbolId symbol) const {
   return std::nullopt;
 }
 
-Value* VM::find_binding_in_frame(std::size_t frame, SymbolId symbol) {
+Binding* VM::find_binding_in_frame(std::size_t frame, SymbolId symbol) {
   if (frame >= call_stack.size()) {
     return nullptr;
   }
@@ -245,7 +308,7 @@ Value* VM::find_binding_in_frame(std::size_t frame, SymbolId symbol) {
       frame + 1 < call_stack.size() ? call_stack[frame + 1].binding_top : bindings.size();
   for (std::size_t i = end; i > start; --i) {
     if (bindings[i - 1].symbol == symbol) {
-      return &bindings[i - 1].value;
+      return &bindings[i - 1];
     }
   }
   return nullptr;

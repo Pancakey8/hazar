@@ -1,0 +1,12 @@
+::
+fun outer() {
+  fun fact(n) {
+    match eq(n, 0) {
+      true -> { 1 },
+      _ -> { mult(n, fact(sub(n, 1))) }
+    }
+  }
+  fact(4)
+}
+outer()
+::

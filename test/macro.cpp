@@ -107,13 +107,30 @@ bool run_declare_over_test() {
   return true;
 }
 
+bool run_any_gensym_test() {
+  hazar::VM vm{"\\any()\\any()"};
+  std::vector<hazar::Value> ast;
+  vm.reader.read(vm, ast);
+  std::vector<hazar::Value> emissions;
+  (void)hazar::vm::eval::evaluate(vm, ast, emissions);
+  if (emissions.size() != 2 || !emissions[0].is_symbol() || !emissions[1].is_symbol()) {
+    return false;
+  }
+  const std::string first(vm.symbol_name(emissions[0].symbol));
+  const std::string second(vm.symbol_name(emissions[1].symbol));
+  if (first.rfind("any", 0) != 0 || second.rfind("any", 0) != 0) {
+    return false;
+  }
+  return std::stoull(second.substr(3)) == std::stoull(first.substr(3)) + 1;
+}
+
 }
 
 int main() {
   std::size_t passed = 0;
   std::size_t failed = 0;
-  for (const auto& test :
-       {run_quote_macro_test, run_function_capture_test, run_declare_over_test}) {
+  for (const auto& test : {run_quote_macro_test, run_function_capture_test, run_declare_over_test,
+                           run_any_gensym_test}) {
     if (test()) {
       ++passed;
     } else {
