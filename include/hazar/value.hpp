@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <ostream>
 #include <span>
 #include <string>
@@ -140,6 +141,9 @@ struct Closure {
   std::span<Upvalue* const> captures() const;
 };
 
+class Heap;
+struct GCRoot;
+
 class Heap {
 public:
   Heap() = default;
@@ -149,14 +153,79 @@ public:
   Heap(Heap&&) = delete;
   Heap& operator=(Heap&&) = delete;
 
+  void set_root_marker(std::function<void(Heap&)> marker);
+  void collect();
+  void mark_value(const Value& value);
+  void mark_header(GCHeader* header);
   void register_header(GCHeader* header);
   String* allocate_string(std::string_view value);
   Object* allocate_object(SymbolId symbol, std::uint32_t field_count);
   Buffer* allocate_buffer(std::size_t size);
   Closure* allocate_closure(std::uint32_t capture_count, std::span<const Value> text);
+  std::size_t live_allocations() const;
+  std::size_t collection_count() const;
+  void set_gc_threshold(std::size_t threshold);
+  std::size_t gc_threshold() const;
 
 private:
+  friend struct GCRoot;
+
   GCHeader* head = nullptr;
+  GCRoot* roots = nullptr;
+  std::function<void(Heap&)> root_marker;
+  std::size_t live_count = 0;
+  std::size_t collections = 0;
+  std::size_t threshold = 64;
+  std::size_t allocations_since_collection = 0;
+  bool collecting = false;
+
+  void add_root(GCRoot* root);
+  void remove_root(GCRoot* root);
+  void maybe_collect();
+  void sweep();
+};
+
+struct GCRoot {
+  enum class RootKind : std::uint8_t {
+    VALUE,
+    SLOT,
+    HEADER,
+    VECTOR,
+    SPAN,
+  };
+
+  GCRoot(Heap& heap, Value value = Value::nil());
+  GCRoot(Heap& heap, Value* slot);
+  GCRoot(Heap& heap, GCHeader* header);
+  GCRoot(Heap& heap, std::vector<Value>* vector);
+  GCRoot(Heap& heap, std::span<const Value> span);
+  ~GCRoot();
+  GCRoot(const GCRoot&) = delete;
+  GCRoot& operator=(const GCRoot&) = delete;
+  GCRoot(GCRoot&& other) noexcept;
+  GCRoot& operator=(GCRoot&& other) noexcept;
+
+  Value& value();
+  const Value& value() const;
+  void set(Value value);
+
+private:
+  friend class Heap;
+
+  Heap* heap = nullptr;
+  RootKind kind = RootKind::VALUE;
+  Value value_storage = Value::nil();
+  Value* slot = nullptr;
+  GCHeader* header = nullptr;
+  std::vector<Value>* vector = nullptr;
+  const Value* span_data = nullptr;
+  std::size_t span_size = 0;
+  GCRoot* prev = nullptr;
+  GCRoot* next = nullptr;
+
+  GCRoot() = default;
+  void mark() const;
+  void link(GCRoot*& head);
 };
 
 void pretty_print(const std::vector<Value>& values, std::span<const std::string> symbol_names,

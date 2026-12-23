@@ -36,16 +36,16 @@ bool run_quote_macro_test() {
   quote.lower = 1;
   quote.upper = 1;
   quote.is_macro = true;
-  quote.implementation = hazar::NativeFunction([](hazar::VM& vm, std::span<hazar::Value> args,
-                                                  std::vector<hazar::Value>& emissions,
-                                                  hazar::SourceLocation call_site) -> bool {
-    if (!vm.warn_symbol || args.empty()) {
-      return true;
-    }
-    const std::array<hazar::Value, 1> fields{args.front()};
-    emissions.push_back(vm.make_object(*vm.warn_symbol, fields, call_site));
-    return false;
-  });
+  quote.implementation = hazar::NativeFunction(
+      [](hazar::VM& vm, std::span<hazar::Value> args, std::vector<hazar::Value>& emissions,
+         hazar::SourceLocation call_site) -> hazar::Result {
+        if (!vm.warn_symbol || args.empty()) {
+          return hazar::Result::interrupt();
+        }
+        const std::array<hazar::Value, 1> fields{args.front()};
+        emissions.push_back(vm.make_object(*vm.warn_symbol, fields, call_site));
+        return hazar::Result::normal();
+      });
   if (!vm.define_function("quote", std::move(quote))) {
     return false;
   }
@@ -68,11 +68,11 @@ bool run_declare_over_test() {
   foo.is_macro = true;
   foo.implementation = hazar::NativeFunction(
       [x, let_symbol](hazar::VM& vm, std::span<hazar::Value>, std::vector<hazar::Value>& emissions,
-                      hazar::SourceLocation call_site) -> bool {
+                      hazar::SourceLocation call_site) -> hazar::Result {
         const std::array<hazar::Value, 2> fields{hazar::Value::from_symbol(x),
                                                  hazar::Value::from_int(7)};
         emissions.push_back(vm.make_object(let_symbol, fields, call_site));
-        return false;
+        return hazar::Result::normal();
       });
   if (!vm.define_function("foo", std::move(foo))) {
     return false;

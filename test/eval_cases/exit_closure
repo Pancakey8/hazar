@@ -1,0 +1,5 @@
+\call {
+  emit 1
+  exit
+  emit 2
+}

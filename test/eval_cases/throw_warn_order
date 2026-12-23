@@ -1,0 +1,6 @@
+::
+emit warn("a")
+emit 1
+throw warn("b")
+emit 2
+::

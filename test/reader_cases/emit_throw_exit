@@ -1,0 +1,6 @@
+::
+emit 1
+throw warn("x")
+exit
+exit foo
+::

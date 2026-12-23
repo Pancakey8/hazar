@@ -19,7 +19,7 @@ namespace {
 struct Evaluation {
   std::vector<Value> values;
   std::vector<Value> diagnostics;
-  bool interrupted = false;
+  Result status = Result::normal();
   Value error = Value::nil();
 };
 
@@ -56,13 +56,14 @@ Value extract_error(VM& vm, const std::vector<Value>& emissions, SourceLocation 
 
 Evaluation make_error(VM& vm, std::string_view message, SourceLocation location) {
   Evaluation result;
-  result.interrupted = true;
+  result.status = Result::interrupt();
   result.error = make_diagnostic(vm, vm.error_symbol, message, location);
   return result;
 }
 
 void adjust_arity(VM& vm, const Function& callee, std::vector<Value>& args,
                   std::vector<Value>& diagnostics, SourceLocation location) {
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
   if (args.size() < callee.lower) {
     while (args.size() < callee.lower) {
       args.push_back(Value::nil(location));
@@ -179,8 +180,11 @@ Evaluation evaluate_let(VM& vm, const Value& node) {
     return make_error(vm, "let expects a symbol name", node.source);
   }
   Evaluation rhs = evaluate_node(vm, fields[1]);
+  if (rhs.status.is_exit()) {
+    return rhs;
+  }
   Value bound = Value::nil(fields[1].source);
-  if (!rhs.interrupted && !rhs.values.empty()) {
+  if (!rhs.status.is_interrupt() && !rhs.values.empty()) {
     bound = rhs.values.front();
   }
   if (!vm.declare_binding(fields[0].symbol, bound)) {
@@ -189,7 +193,7 @@ Evaluation evaluate_let(VM& vm, const Value& node) {
   Evaluation result;
   result.values.push_back(bound);
   result.diagnostics = std::move(rhs.diagnostics);
-  if (rhs.interrupted) {
+  if (rhs.status.is_interrupt()) {
     result.diagnostics.push_back(rhs.error);
   }
   return result;
@@ -200,6 +204,168 @@ Evaluation evaluate_block(VM& vm, const Value& node) {
   Evaluation result;
   result.values.push_back(scan.touch(node));
   return result;
+}
+
+Evaluation evaluate_rawblock(VM& vm, const Value& node) {
+  const std::span<Value> fields = node.object->fields();
+  std::vector<Value> last_values;
+  std::vector<Value> diagnostics;
+  GCRoot last_root(vm.heap, &last_values);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  for (const Value& field : fields) {
+    std::vector<Value> result;
+    GCRoot result_root(vm.heap, &result);
+    const Result status = evaluate_value(vm, field, result);
+    if (!status.is_normal()) {
+      Evaluation out;
+      out.status = status;
+      out.values = std::move(result);
+      out.diagnostics = std::move(diagnostics);
+      if (status.is_interrupt()) {
+        GCRoot out_values_root(vm.heap, &out.values);
+        out.error = extract_error(vm, out.values, field.source);
+      }
+      return out;
+    }
+    std::vector<Value> values;
+    std::vector<Value> field_diagnostics;
+    GCRoot values_root(vm.heap, &values);
+    GCRoot field_diagnostics_root(vm.heap, &field_diagnostics);
+    split_emissions(vm, result, values, field_diagnostics);
+    last_values = std::move(values);
+    diagnostics.insert(diagnostics.end(), field_diagnostics.begin(), field_diagnostics.end());
+  }
+  Evaluation out;
+  out.values = std::move(last_values);
+  out.diagnostics = std::move(diagnostics);
+  return out;
+}
+
+Evaluation evaluate_emit(VM& vm, const Value& node) {
+  const std::span<Value> fields = node.object->fields();
+  if (fields.size() != 1) {
+    return make_error(vm, "emit expects one argument", node.source);
+  }
+  Evaluation child = evaluate_node(vm, fields[0]);
+  if (!child.status.is_normal() || vm.emission_sink == nullptr) {
+    return child;
+  }
+  vm.emission_sink->insert(vm.emission_sink->end(), child.values.begin(), child.values.end());
+  Evaluation result;
+  result.diagnostics = std::move(child.diagnostics);
+  return result;
+}
+
+Evaluation evaluate_throw(VM& vm, const Value& node) {
+  const std::span<Value> fields = node.object->fields();
+  if (fields.size() != 1) {
+    return make_error(vm, "throw expects one argument", node.source);
+  }
+  Evaluation child = evaluate_node(vm, fields[0]);
+  if (!child.status.is_normal()) {
+    return child;
+  }
+  Evaluation result;
+  for (const Value& thrown : child.values) {
+    if (is_ctor(thrown, vm.warn_symbol)) {
+      result.diagnostics.push_back(thrown);
+    } else if (is_ctor(thrown, vm.error_symbol)) {
+      result.status = Result::interrupt();
+      result.error = thrown;
+      result.diagnostics.push_back(thrown);
+      return result;
+    } else {
+      return make_error(vm, "throw expects a warning or error", node.source);
+    }
+  }
+  result.diagnostics.insert(result.diagnostics.end(), child.diagnostics.begin(),
+                            child.diagnostics.end());
+  return result;
+}
+
+std::uint64_t find_work(VM& vm, SymbolId symbol) {
+  for (auto it = vm.work_stack.rbegin(); it != vm.work_stack.rend(); ++it) {
+    if (it->symbol && *it->symbol == symbol) {
+      return it->id;
+    }
+  }
+  return NO_WORK;
+}
+
+Evaluation evaluate_exit(VM& vm, const Value& node) {
+  const std::span<Value> fields = node.object->fields();
+  if (fields.size() > 1) {
+    return make_error(vm, "exit expects at most one argument", node.source);
+  }
+  std::uint64_t target = NO_WORK;
+  if (fields.empty()) {
+    target = vm.call_stack.empty() ? NO_WORK : vm.call_stack.back().work_id;
+  } else if (fields[0].is_symbol()) {
+    target = find_work(vm, fields[0].symbol);
+    if (target == NO_WORK) {
+      std::string message = "unknown label: ";
+      message.append(vm.symbol_name(fields[0].symbol));
+      return make_error(vm, message, node.source);
+    }
+  } else {
+    Evaluation operand = evaluate_node(vm, fields[0]);
+    if (!operand.status.is_normal()) {
+      return operand;
+    }
+    if (operand.values.empty() || !operand.values.back().is_symbol()) {
+      return make_error(vm, "exit expects a label symbol", node.source);
+    }
+    target = find_work(vm, operand.values.back().symbol);
+    if (target == NO_WORK) {
+      std::string message = "unknown label: ";
+      message.append(vm.symbol_name(operand.values.back().symbol));
+      return make_error(vm, message, node.source);
+    }
+  }
+  Evaluation result;
+  result.status = Result::exit(target);
+  return result;
+}
+
+Evaluation evaluate_label(VM& vm, const Value& node) {
+  const std::span<Value> fields = node.object->fields();
+  if (fields.size() != 2 || !fields[0].is_symbol()) {
+    return make_error(vm, "label expects a symbol and a body", node.source);
+  }
+  const SymbolId name = fields[0].symbol;
+  const std::uint64_t work_id = vm.push_work(name);
+  Evaluation body;
+  if (is_ctor(fields[1], vm.rawblock_symbol)) {
+    body = evaluate_rawblock(vm, fields[1]);
+  } else if (is_ctor(fields[1], vm.block_symbol)) {
+    body = evaluate_block(vm, fields[1]);
+    if (body.status.is_normal() && body.values.size() == 1 && body.values[0].is_closure()) {
+      std::vector<Value> emitted;
+      GCRoot emitted_root(vm.heap, &emitted);
+      const Result status = invoke_closure(vm, body.values[0].closure, emitted, node.source, name);
+      std::vector<Value> values;
+      std::vector<Value> diagnostics;
+      GCRoot values_root(vm.heap, &values);
+      GCRoot diagnostics_root(vm.heap, &diagnostics);
+      split_emissions(vm, emitted, values, diagnostics);
+      Evaluation invoked;
+      invoked.status = status;
+      invoked.values = std::move(values);
+      invoked.diagnostics = std::move(body.diagnostics);
+      invoked.diagnostics.insert(invoked.diagnostics.end(), diagnostics.begin(), diagnostics.end());
+      if (status.is_interrupt()) {
+        invoked.error = extract_error(vm, emitted, node.source);
+      }
+      body = std::move(invoked);
+    }
+  } else {
+    body = evaluate_node(vm, fields[1]);
+  }
+  if (body.status.is_exit() && body.status.discriminant == work_id) {
+    body.status = Result::normal();
+  }
+  vm.pop_top_work();
+  return body;
 }
 
 Evaluation evaluate_node(VM& vm, const Value& value) {
@@ -218,28 +384,55 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   if (vm.block_symbol && symbol == *vm.block_symbol) {
     return evaluate_block(vm, value);
   }
+  if (vm.rawblock_symbol && symbol == *vm.rawblock_symbol) {
+    return evaluate_rawblock(vm, value);
+  }
+  if (vm.emit_symbol && symbol == *vm.emit_symbol) {
+    return evaluate_emit(vm, value);
+  }
+  if (vm.throw_symbol && symbol == *vm.throw_symbol) {
+    return evaluate_throw(vm, value);
+  }
+  if (vm.exit_symbol && symbol == *vm.exit_symbol) {
+    return evaluate_exit(vm, value);
+  }
+  if (vm.label_symbol && symbol == *vm.label_symbol) {
+    return evaluate_label(vm, value);
+  }
   const auto macro = vm.functions.find(symbol);
   if (macro != vm.functions.end() && macro->second.is_macro) {
     const Function& callee = macro->second;
     const std::span<Value> fields = value.object->fields();
     std::vector<Value> adjusted(fields.begin(), fields.end());
+    GCRoot adjusted_root(vm.heap, &adjusted);
     std::vector<Value> arity_diagnostics;
+    GCRoot arity_root(vm.heap, &arity_diagnostics);
     adjust_arity(vm, callee, adjusted, arity_diagnostics, value.source);
     std::vector<Value> macro_emissions;
-    if (callee.invoke(vm, adjusted, macro_emissions, value.source)) {
+    GCRoot macro_root(vm.heap, &macro_emissions);
+    const Result status = callee.invoke(vm, adjusted, macro_emissions, value.source);
+    if (status.is_interrupt()) {
       Evaluation result;
-      result.interrupted = true;
+      result.status = status;
       result.error = extract_error(vm, macro_emissions, value.source);
+      return result;
+    }
+    if (status.is_exit()) {
+      Evaluation result;
+      result.status = status;
+      split_emissions(vm, macro_emissions, result.values, result.diagnostics);
       return result;
     }
     std::vector<Value> macro_values;
     std::vector<Value> macro_diagnostics;
+    GCRoot macro_values_root(vm.heap, &macro_values);
+    GCRoot macro_diagnostics_root(vm.heap, &macro_diagnostics);
     split_emissions(vm, macro_emissions, macro_values, macro_diagnostics);
     Evaluation result;
     result.diagnostics = std::move(arity_diagnostics);
     for (const Value& macro_value : macro_values) {
       Evaluation expanded = evaluate_node(vm, macro_value);
-      if (expanded.interrupted) {
+      if (!expanded.status.is_normal()) {
         return expanded;
       }
       result.values.insert(result.values.end(), expanded.values.begin(), expanded.values.end());
@@ -252,12 +445,20 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   }
   std::vector<Value> args;
   std::vector<Value> field_diagnostics;
-  std::optional<Value> first_error;
+  Value first_error = Value::nil();
+  bool has_error = false;
+  GCRoot args_root(vm.heap, &args);
+  GCRoot field_diagnostics_root(vm.heap, &field_diagnostics);
+  GCRoot first_error_root(vm.heap, &first_error);
   for (const Value& field : value.object->fields()) {
     Evaluation child = evaluate_node(vm, field);
-    if (child.interrupted) {
-      if (!first_error) {
+    if (child.status.is_exit()) {
+      return child;
+    }
+    if (child.status.is_interrupt()) {
+      if (!has_error) {
         first_error = child.error;
+        has_error = true;
       }
       args.push_back(Value::nil(field.source));
       continue;
@@ -270,29 +471,40 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
       args.push_back(Value::nil(field.source));
     }
   }
-  if (first_error) {
+  if (has_error) {
     Evaluation result;
-    result.interrupted = true;
-    result.error = *first_error;
+    result.status = Result::interrupt();
+    result.error = first_error;
     return result;
   }
   const auto function = vm.functions.find(symbol);
   if (function != vm.functions.end()) {
     const Function& callee = function->second;
     std::vector<Value> adjusted = args;
+    GCRoot adjusted_root(vm.heap, &adjusted);
     std::vector<Value> arity_diagnostics;
+    GCRoot arity_root(vm.heap, &arity_diagnostics);
     adjust_arity(vm, callee, adjusted, arity_diagnostics, value.source);
     std::vector<Value> function_emissions;
-    const bool interrupted = callee.invoke(vm, adjusted, function_emissions, value.source);
-    if (interrupted) {
+    GCRoot function_root(vm.heap, &function_emissions);
+    const Result status = callee.invoke(vm, adjusted, function_emissions, value.source);
+    if (status.is_interrupt()) {
       Evaluation result;
-      result.interrupted = true;
+      result.status = status;
       result.error = extract_error(vm, function_emissions, value.source);
+      return result;
+    }
+    if (status.is_exit()) {
+      Evaluation result;
+      result.status = status;
+      split_emissions(vm, function_emissions, result.values, result.diagnostics);
       return result;
     }
     Evaluation result;
     std::vector<Value> function_values;
     std::vector<Value> function_diagnostics;
+    GCRoot function_values_root(vm.heap, &function_values);
+    GCRoot function_diagnostics_root(vm.heap, &function_diagnostics);
     split_emissions(vm, function_emissions, function_values, function_diagnostics);
     result.values = std::move(function_values);
     result.diagnostics = std::move(field_diagnostics);
@@ -329,21 +541,27 @@ void split_emissions(const VM& vm, const std::vector<Value>& emissions, std::vec
   diagnostics.assign(emissions.begin() + static_cast<std::ptrdiff_t>(split), emissions.end());
 }
 
-bool evaluate_value(VM& vm, const Value& value, std::vector<Value>& emissions) {
+Result evaluate_value(VM& vm, const Value& value, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  GCRoot value_root(vm.heap, value);
   Evaluation result = evaluate_node(vm, value);
-  if (result.interrupted) {
+  if (result.status.is_interrupt()) {
     emissions.push_back(result.error);
-    return true;
+    return result.status;
   }
   emissions.insert(emissions.end(), result.values.begin(), result.values.end());
   emissions.insert(emissions.end(), result.diagnostics.begin(), result.diagnostics.end());
-  return false;
+  return result.status;
 }
 
-bool invoke_closure(VM& vm, Closure* closure, std::vector<Value>& emissions,
-                    SourceLocation location) {
+Result invoke_closure(VM& vm, Closure* closure, std::vector<Value>& emissions,
+                      SourceLocation location, SymbolId work_symbol) {
   (void)location;
-  vm.push_frame(closure->capture_count);
+  GCRoot emissions_root(vm.heap, &emissions);
+  GCRoot closure_root(vm.heap, &closure->header);
+  EmissionScope emission_scope(vm, emissions);
+  vm.push_frame(work_symbol, closure->capture_count);
+  const std::uint64_t work_id = vm.call_stack.back().work_id;
   for (Upvalue* upvalue : closure->captures()) {
     if (upvalue->resolved) {
       vm.push_binding(upvalue->symbol, upvalue->value());
@@ -351,15 +569,30 @@ bool invoke_closure(VM& vm, Closure* closure, std::vector<Value>& emissions,
   }
   std::vector<Value> last_values;
   std::vector<Value> diagnostics;
+  GCRoot last_values_root(vm.heap, &last_values);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
   for (const Value& text_value : closure->text()) {
     std::vector<Value> result;
-    if (evaluate_value(vm, text_value, result)) {
+    GCRoot result_root(vm.heap, &result);
+    const Result status = evaluate_value(vm, text_value, result);
+    if (status.is_interrupt()) {
       vm.pop_frame();
       emissions = std::move(result);
-      return true;
+      return status;
+    }
+    if (status.is_exit()) {
+      vm.pop_frame();
+      emissions.insert(emissions.end(), result.begin(), result.end());
+      emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+      if (status.discriminant == work_id) {
+        return Result::normal();
+      }
+      return status;
     }
     std::vector<Value> text_values;
     std::vector<Value> text_diagnostics;
+    GCRoot text_values_root(vm.heap, &text_values);
+    GCRoot text_diagnostics_root(vm.heap, &text_diagnostics);
     split_emissions(vm, result, text_values, text_diagnostics);
     last_values = std::move(text_values);
     diagnostics.insert(diagnostics.end(), text_diagnostics.begin(), text_diagnostics.end());
@@ -367,15 +600,23 @@ bool invoke_closure(VM& vm, Closure* closure, std::vector<Value>& emissions,
   vm.pop_frame();
   emissions.insert(emissions.end(), last_values.begin(), last_values.end());
   emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
-  return false;
+  return Result::normal();
 }
 
-bool evaluate(VM& vm, std::span<const Value> ast, std::vector<Value>& emissions) {
-  bool interrupted = false;
+Result evaluate(VM& vm, std::span<const Value> ast, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  GCRoot ast_root(vm.heap, ast);
+  EmissionScope emission_scope(vm, emissions);
   for (const Value& value : ast) {
-    interrupted = evaluate_value(vm, value, emissions) || interrupted;
+    std::vector<Value> result;
+    GCRoot result_root(vm.heap, &result);
+    const Result status = evaluate_value(vm, value, result);
+    emissions.insert(emissions.end(), result.begin(), result.end());
+    if (status.is_exit()) {
+      return Result::normal();
+    }
   }
-  return interrupted;
+  return Result::normal();
 }
 
 }

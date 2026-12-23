@@ -1,0 +1,9 @@
+::
+outer: @{
+  inner: @{
+    exit outer
+  }
+  emit 9
+}
+emit 10
+::

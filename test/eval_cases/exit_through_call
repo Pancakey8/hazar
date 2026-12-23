@@ -1,0 +1,7 @@
+::
+foo: @{
+  call { exit foo }
+  emit 9
+}
+emit 10
+::

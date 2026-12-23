@@ -1,11 +1,5 @@
-:: quiet
-let x = 3
-let z = 8
 ::
-\add(x, call {
-  let x = 5
-  call {
-    add(x, z)
-  }
-})
-\x
+let x = call {
+  x
+}
+::

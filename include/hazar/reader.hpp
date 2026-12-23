@@ -43,6 +43,10 @@ public:
   bool parse_statement(VM& vm, std::vector<Value>& emissions);
   bool parse_comment();
   bool parse_let_statement(VM& vm, std::vector<Value>& emissions);
+  bool parse_emit_statement(VM& vm, std::vector<Value>& emissions);
+  bool parse_throw_statement(VM& vm, std::vector<Value>& emissions);
+  bool parse_exit_statement(VM& vm, std::vector<Value>& emissions);
+  bool parse_label_statement(VM& vm, std::vector<Value>& emissions);
   bool parse_expression(VM& vm, std::vector<Value>& emissions);
   bool parse_number(VM& vm, std::vector<Value>& emissions);
   bool parse_string_value(VM& vm, std::vector<Value>& emissions);

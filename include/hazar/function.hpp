@@ -15,9 +15,29 @@ namespace hazar {
 struct VM;
 
 constexpr std::uint32_t VARIADIC = std::numeric_limits<std::uint32_t>::max();
+constexpr std::uint64_t NO_WORK = 0;
 
-using NativeFunction = std::function<bool(VM& vm, std::span<Value> args,
-                                          std::vector<Value>& emissions, SourceLocation call_site)>;
+enum class ResultKind : std::uint8_t {
+  NORMAL,
+  INTERRUPT,
+  EXIT,
+};
+
+struct Result {
+  ResultKind kind = ResultKind::NORMAL;
+  std::uint64_t discriminant = NO_WORK;
+
+  static Result normal() { return Result{ResultKind::NORMAL, NO_WORK}; }
+  static Result interrupt() { return Result{ResultKind::INTERRUPT, NO_WORK}; }
+  static Result exit(std::uint64_t target) { return Result{ResultKind::EXIT, target}; }
+
+  bool is_normal() const { return kind == ResultKind::NORMAL; }
+  bool is_interrupt() const { return kind == ResultKind::INTERRUPT; }
+  bool is_exit() const { return kind == ResultKind::EXIT; }
+};
+
+using NativeFunction = std::function<Result(
+    VM& vm, std::span<Value> args, std::vector<Value>& emissions, SourceLocation call_site)>;
 
 struct Function {
   std::uint32_t lower = 0;
@@ -27,8 +47,8 @@ struct Function {
 
   bool is_variadic() const;
   bool accepts(std::size_t count) const;
-  bool invoke(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
-              SourceLocation call_site) const;
+  Result invoke(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                SourceLocation call_site) const;
 };
 
 inline bool Function::is_variadic() const { return upper == VARIADIC; }
@@ -40,10 +60,10 @@ inline bool Function::accepts(std::size_t count) const {
   return upper == VARIADIC || count <= upper;
 }
 
-inline bool Function::invoke(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
-                             SourceLocation call_site) const {
+inline Result Function::invoke(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                               SourceLocation call_site) const {
   return std::visit(
-      [&](const auto& function) -> bool { return function(vm, args, emissions, call_site); },
+      [&](const auto& function) -> Result { return function(vm, args, emissions, call_site); },
       implementation);
 }
 

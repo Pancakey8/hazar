@@ -1,0 +1,4 @@
+::
+emit warn("a")
+emit 1
+::

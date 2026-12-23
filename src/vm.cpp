@@ -7,7 +7,8 @@
 namespace hazar {
 
 VM::VM(std::string source) : reader(std::move(source)) {
-  call_stack.push_back(CallFrame{});
+  heap.set_root_marker([this](Heap& target) { mark_roots(target); });
+  push_frame(std::nullopt, 0);
   vm::builtins::register_builtins(*this);
 }
 
@@ -33,6 +34,7 @@ std::string_view VM::symbol_name(SymbolId symbol) const {
 const std::vector<std::string>& VM::symbols() const { return symbol_names; }
 
 Value VM::make_object(SymbolId symbol, std::span<const Value> fields, SourceLocation location) {
+  GCRoot fields_root(heap, fields);
   Object* object = heap.allocate_object(symbol, static_cast<std::uint32_t>(fields.size()));
   std::span<Value> slots = object->fields();
   for (std::size_t i = 0; i < fields.size(); ++i) {
@@ -70,6 +72,20 @@ std::optional<SymbolId> VM::ctor_symbol(std::string_view name) const {
   return ids->second;
 }
 
+void VM::mark_roots(Heap& target) const {
+  for (const auto& entry : variables) {
+    target.mark_value(entry.second);
+  }
+  for (const Binding& binding : bindings) {
+    target.mark_value(binding.value);
+  }
+  for (Upvalue* upvalue = open_upvalues; upvalue != nullptr; upvalue = upvalue->next) {
+    if (upvalue->location != nullptr) {
+      target.mark_value(*upvalue->location);
+    }
+  }
+}
+
 std::size_t VM::frame_start() const {
   if (call_stack.empty()) {
     return 0;
@@ -77,18 +93,46 @@ std::size_t VM::frame_start() const {
   return call_stack.back().binding_top;
 }
 
-void VM::push_frame(std::size_t capture_count) {
-  call_stack.push_back(CallFrame{bindings.size(), capture_count});
+std::uint64_t VM::push_work(std::optional<SymbolId> symbol) {
+  const std::uint64_t id = next_work_id++;
+  work_stack.push_back(Work{id, symbol});
+  return id;
+}
+
+void VM::pop_top_work() {
+  if (work_stack.empty()) {
+    return;
+  }
+  const std::uint64_t id = work_stack.back().id;
+  if (!call_stack.empty() && call_stack.back().work_id == id) {
+    const std::size_t top = call_stack.back().binding_top;
+    close_upvalues(top);
+    bindings.resize(top);
+    call_stack.pop_back();
+  }
+  work_stack.pop_back();
+}
+
+void VM::push_frame(std::optional<SymbolId> work_symbol, std::size_t capture_count) {
+  const std::uint64_t id = push_work(work_symbol);
+  call_stack.push_back(CallFrame{bindings.size(), capture_count, id});
 }
 
 void VM::pop_frame() {
   if (call_stack.empty()) {
     return;
   }
+  const std::uint64_t id = call_stack.back().work_id;
+  while (!work_stack.empty() && work_stack.back().id != id) {
+    pop_top_work();
+  }
   const std::size_t top = call_stack.back().binding_top;
   close_upvalues(top);
   bindings.resize(top);
   call_stack.pop_back();
+  if (!work_stack.empty() && work_stack.back().id == id) {
+    work_stack.pop_back();
+  }
 }
 
 void VM::push_binding(SymbolId symbol, Value value) { bindings.push_back(Binding{symbol, value}); }
@@ -151,6 +195,13 @@ Upvalue* VM::capture_closed(SymbolId symbol, Value value, bool resolved) {
   upvalue->location = &upvalue->closed;
   return upvalue;
 }
+
+EmissionScope::EmissionScope(VM& vm_ref, std::vector<Value>& emissions)
+    : vm(vm_ref), previous(vm_ref.emission_sink) {
+  vm.emission_sink = &emissions;
+}
+
+EmissionScope::~EmissionScope() { vm.emission_sink = previous; }
 
 void VM::close_upvalues(std::size_t top) {
   Upvalue** link = &open_upvalues;

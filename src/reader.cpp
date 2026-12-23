@@ -88,6 +88,7 @@ void split_emissions(const VM& vm, const std::vector<Value>& emitted, std::vecto
 Reader::Reader(std::string input) : source(std::move(input)) {}
 
 void Reader::read(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
   was_interrupted = false;
   handler_failed_flag = false;
   active_escape_start.reset();
@@ -209,6 +210,7 @@ std::optional<Reader::StatementStart> Reader::statement_start() {
 }
 
 void Reader::read_document(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
   std::string plain;
   std::optional<std::size_t> plain_start;
   while (!at_end() && !was_interrupted) {
@@ -242,6 +244,7 @@ void Reader::read_document(VM& vm, std::vector<Value>& emissions) {
 
 void Reader::read_statement_block(VM& vm, std::vector<Value>& emissions,
                                   const StatementStart& start) {
+  GCRoot emissions_root(vm.heap, &emissions);
   const std::size_t block_start = position;
   advance(start.length);
   bool quiet = false;
@@ -251,6 +254,7 @@ void Reader::read_statement_block(VM& vm, std::vector<Value>& emissions,
     }
   }
   std::vector<Value> contents;
+  GCRoot contents_root(vm.heap, &contents);
   const SourceLocation marker_location = make_location(block_start, block_start + start.length);
   for (const std::string& flag : start.flags) {
     if (flag != "quiet") {
@@ -271,9 +275,12 @@ void Reader::read_statement_block(VM& vm, std::vector<Value>& emissions,
       continue;
     }
     std::vector<Value> parsed;
+    GCRoot parsed_root(vm.heap, &parsed);
     if (parse_statement(vm, parsed)) {
       std::vector<Value> statement_values;
       std::vector<Value> statement_diagnostics;
+      GCRoot statement_values_root(vm.heap, &statement_values);
+      GCRoot statement_diagnostics_root(vm.heap, &statement_diagnostics);
       split_emissions(vm, parsed, statement_values, statement_diagnostics);
       contents.insert(contents.end(), statement_diagnostics.begin(), statement_diagnostics.end());
       contents.insert(contents.end(), statement_values.begin(), statement_values.end());
@@ -296,6 +303,8 @@ void Reader::read_statement_block(VM& vm, std::vector<Value>& emissions,
 
 bool Reader::read_wrap_content(VM& vm, std::vector<Value>& content, std::vector<Value>& warnings,
                                std::string_view closing) {
+  GCRoot content_root(vm.heap, &content);
+  GCRoot warnings_root(vm.heap, &warnings);
   std::string plain;
   std::optional<std::size_t> plain_start;
   const std::size_t content_start = position;
@@ -332,6 +341,8 @@ bool Reader::read_wrap_content(VM& vm, std::vector<Value>& content, std::vector<
 
 bool Reader::try_wrap_escape(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
                              std::vector<Value>& emissions, std::vector<Value>& warnings) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  GCRoot warnings_root(vm.heap, &warnings);
   const auto match = vm.wrap_escapes.match_longest(remaining());
   if (!match) {
     return false;
@@ -342,6 +353,8 @@ bool Reader::try_wrap_escape(VM& vm, std::string& plain, std::optional<std::size
   const State after_open = save_state();
   std::vector<Value> content;
   std::vector<Value> content_warnings;
+  GCRoot content_root(vm.heap, &content);
+  GCRoot content_warnings_root(vm.heap, &content_warnings);
   if (read_wrap_content(vm, content, content_warnings, closing)) {
     flush_plain(vm, plain, plain_start, emissions, match_start);
     const std::size_t previous_start = active_escape_start.value_or(0);
@@ -349,7 +362,8 @@ bool Reader::try_wrap_escape(VM& vm, std::string& plain, std::optional<std::size
     active_escape_start = match_start;
     const SourceLocation call_site = current_location();
     std::vector<Value> emitted;
-    const bool interrupt = match->value.invoke(vm, std::span<Value>(content), emitted, call_site);
+    GCRoot emitted_root(vm.heap, &emitted);
+    const Result result = match->value.invoke(vm, std::span<Value>(content), emitted, call_site);
     if (had_active) {
       active_escape_start = previous_start;
     } else {
@@ -357,7 +371,7 @@ bool Reader::try_wrap_escape(VM& vm, std::string& plain, std::optional<std::size
     }
     split_emissions(vm, emitted, emissions, warnings);
     warnings.insert(warnings.end(), content_warnings.begin(), content_warnings.end());
-    if (interrupt) {
+    if (!result.is_normal()) {
       was_interrupted = true;
     }
     return true;
@@ -375,6 +389,8 @@ bool Reader::try_wrap_escape(VM& vm, std::string& plain, std::optional<std::size
 
 bool Reader::try_reading_escape(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
                                 std::vector<Value>& emissions, std::vector<Value>& warnings) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  GCRoot warnings_root(vm.heap, &warnings);
   const auto match = vm.read_escapes.match_longest(remaining());
   if (!match) {
     return false;
@@ -393,7 +409,8 @@ bool Reader::try_reading_escape(VM& vm, std::string& plain, std::optional<std::s
   handler_failed_flag = false;
   const SourceLocation call_site = current_location();
   std::vector<Value> emitted;
-  const bool interrupt = match->value.handler.invoke(vm, std::span<Value>{}, emitted, call_site);
+  GCRoot emitted_root(vm.heap, &emitted);
+  const Result result = match->value.handler.invoke(vm, std::span<Value>{}, emitted, call_site);
   const bool failed = handler_failed_flag;
   handler_failed_flag = false;
   if (had_active) {
@@ -410,7 +427,7 @@ bool Reader::try_reading_escape(VM& vm, std::string& plain, std::optional<std::s
     return true;
   }
   split_emissions(vm, emitted, emissions, warnings);
-  if (interrupt) {
+  if (!result.is_normal()) {
     was_interrupted = true;
   }
   return true;
@@ -418,6 +435,8 @@ bool Reader::try_reading_escape(VM& vm, std::string& plain, std::optional<std::s
 
 void Reader::handle_backslash(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
                               std::vector<Value>& emissions, std::vector<Value>& warnings) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  GCRoot warnings_root(vm.heap, &warnings);
   const std::size_t start = position;
   if (position + 1 < source.size() && source[position + 1] == '\\') {
     advance(2);
@@ -428,6 +447,7 @@ void Reader::handle_backslash(VM& vm, std::string& plain, std::optional<std::siz
   const State saved = save_state();
   advance(1);
   std::vector<Value> parsed;
+  GCRoot parsed_root(vm.heap, &parsed);
   if (parse_expression(vm, parsed) && !parsed.empty()) {
     parsed.front().source = make_location(start, position);
     emissions.push_back(std::move(parsed.front()));
@@ -441,6 +461,7 @@ void Reader::handle_backslash(VM& vm, std::string& plain, std::optional<std::siz
 
 void Reader::flush_plain(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
                          std::vector<Value>& emissions, std::size_t end) {
+  GCRoot emissions_root(vm.heap, &emissions);
   if (plain.empty()) {
     return;
   }
@@ -468,8 +489,25 @@ void Reader::skip_to_line_end() {
 }
 
 bool Reader::parse_statement(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
   const State saved = save_state();
   if (parse_let_statement(vm, emissions)) {
+    return true;
+  }
+  restore_state(saved);
+  if (parse_emit_statement(vm, emissions)) {
+    return true;
+  }
+  restore_state(saved);
+  if (parse_throw_statement(vm, emissions)) {
+    return true;
+  }
+  restore_state(saved);
+  if (parse_exit_statement(vm, emissions)) {
+    return true;
+  }
+  restore_state(saved);
+  if (parse_label_statement(vm, emissions)) {
     return true;
   }
   restore_state(saved);
@@ -493,6 +531,7 @@ bool Reader::parse_comment() {
 }
 
 bool Reader::parse_let_statement(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
   const State saved = save_state();
   if (!remaining().starts_with("let") || position + 3 >= source.size() ||
       !is_ws(source[position + 3])) {
@@ -515,6 +554,7 @@ bool Reader::parse_let_statement(VM& vm, std::vector<Value>& emissions) {
   advance(1);
   skip_ws();
   std::vector<Value> expression;
+  GCRoot expression_root(vm.heap, &expression);
   if (!parse_expression(vm, expression) || expression.empty()) {
     restore_state(saved);
     return false;
@@ -528,7 +568,158 @@ bool Reader::parse_let_statement(VM& vm, std::vector<Value>& emissions) {
   return true;
 }
 
+bool Reader::parse_emit_statement(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  if (!remaining().starts_with("emit")) {
+    return false;
+  }
+  const State saved = save_state();
+  if (position + 4 >= source.size() || !is_ws(source[position + 4])) {
+    return false;
+  }
+  advance(4);
+  skip_ws();
+  std::vector<Value> expression;
+  GCRoot expression_root(vm.heap, &expression);
+  if (!parse_expression(vm, expression) || expression.empty()) {
+    restore_state(saved);
+    return false;
+  }
+  const SourceLocation location = make_location(saved.position, position);
+  const std::array<Value, 1> fields{expression.front()};
+  emissions.push_back(make_ctor(vm, "emit", fields, location));
+  emissions.insert(emissions.end(), expression.begin() + 1, expression.end());
+  return true;
+}
+
+bool Reader::parse_throw_statement(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  if (!remaining().starts_with("throw")) {
+    return false;
+  }
+  const State saved = save_state();
+  if (position + 5 >= source.size() || !is_ws(source[position + 5])) {
+    return false;
+  }
+  advance(5);
+  skip_ws();
+  std::vector<Value> expression;
+  GCRoot expression_root(vm.heap, &expression);
+  if (!parse_expression(vm, expression) || expression.empty()) {
+    restore_state(saved);
+    return false;
+  }
+  const SourceLocation location = make_location(saved.position, position);
+  const std::array<Value, 1> fields{expression.front()};
+  emissions.push_back(make_ctor(vm, "throw", fields, location));
+  emissions.insert(emissions.end(), expression.begin() + 1, expression.end());
+  return true;
+}
+
+bool Reader::parse_exit_statement(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  if (!remaining().starts_with("exit")) {
+    return false;
+  }
+  const std::size_t keyword_end = position + 4;
+  if (keyword_end < source.size()) {
+    const char next = source[keyword_end];
+    if (!is_ws(next) && next != '}') {
+      return false;
+    }
+  }
+  const State saved = save_state();
+  advance(4);
+  bool has_operand = false;
+  {
+    std::size_t i = position;
+    while (i < source.size() && (source[i] == ' ' || source[i] == '\t')) {
+      ++i;
+    }
+    if (i < source.size() && source[i] != '\n' && source[i] != '\r' && source[i] != '}') {
+      has_operand = true;
+    }
+  }
+  std::vector<Value> expression;
+  GCRoot expression_root(vm.heap, &expression);
+  if (has_operand) {
+    skip_ws();
+    if (!parse_expression(vm, expression) || expression.empty()) {
+      restore_state(saved);
+      return false;
+    }
+  }
+  const SourceLocation location = make_location(saved.position, position);
+  if (expression.empty()) {
+    emissions.push_back(make_ctor(vm, "exit", {}, location));
+    return true;
+  }
+  const std::array<Value, 1> fields{expression.front()};
+  emissions.push_back(make_ctor(vm, "exit", fields, location));
+  emissions.insert(emissions.end(), expression.begin() + 1, expression.end());
+  return true;
+}
+
+bool Reader::parse_label_statement(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  const State saved = save_state();
+  const std::size_t name_start = position;
+  auto name = parse_name();
+  if (!name) {
+    return false;
+  }
+  const std::size_t name_end = position;
+  if (at_end() || peek() != ':') {
+    restore_state(saved);
+    return false;
+  }
+  advance(1);
+  skip_ws();
+  bool raw = false;
+  if (!at_end() && peek() == '{') {
+    raw = false;
+  } else if (remaining().starts_with("@{")) {
+    raw = true;
+    advance(1);
+  } else {
+    restore_state(saved);
+    return false;
+  }
+  const std::size_t body_start = position;
+  advance(1);
+  std::vector<Value> statements;
+  GCRoot statements_root(vm.heap, &statements);
+  while (true) {
+    skip_ws();
+    if (at_end()) {
+      restore_state(saved);
+      return false;
+    }
+    if (peek() == '}') {
+      advance(1);
+      break;
+    }
+    std::vector<Value> statement;
+    GCRoot statement_root(vm.heap, &statement);
+    if (!parse_statement(vm, statement)) {
+      restore_state(saved);
+      return false;
+    }
+    statements.insert(statements.end(), statement.begin(), statement.end());
+  }
+  const SourceLocation body_location = make_location(body_start, position);
+  const SourceLocation name_location = make_location(name_start, name_end);
+  Value body =
+      make_ctor(vm, raw ? "rawblock" : "block",
+                std::span<const Value>(statements.data(), statements.size()), body_location);
+  const Value name_value = Value::from_symbol(vm.intern(*name), name_location);
+  const std::array<Value, 2> fields{name_value, body};
+  emissions.push_back(make_ctor(vm, "label", fields, make_location(saved.position, position)));
+  return true;
+}
+
 bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
   const State saved = save_state();
   if (at_end()) {
     return false;
@@ -539,6 +730,7 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
     advance(1);
     skip_ws();
     std::vector<Value> statement;
+    GCRoot statement_root(vm.heap, &statement);
     if (!parse_statement(vm, statement) || statement.empty()) {
       restore_state(saved);
       return false;
@@ -575,6 +767,8 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
   const std::size_t name_end = position;
   std::vector<Value> args;
   std::vector<Value> warnings;
+  GCRoot args_root(vm.heap, &args);
+  GCRoot warnings_root(vm.heap, &warnings);
   bool has_parens = false;
   if (!at_end() && peek() == '(') {
     has_parens = true;
@@ -585,6 +779,7 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
     } else {
       while (true) {
         std::vector<Value> argument;
+        GCRoot argument_root(vm.heap, &argument);
         if (!parse_expression(vm, argument) || argument.empty()) {
           restore_state(saved);
           return false;
@@ -619,6 +814,7 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
     has_body = true;
     advance(1);
     std::vector<Value> statements;
+    GCRoot statements_root(vm.heap, &statements);
     while (true) {
       skip_ws();
       if (at_end()) {
@@ -655,6 +851,7 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
 }
 
 bool Reader::parse_number(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
   const State saved = save_state();
   if (at_end()) {
     return false;
@@ -721,6 +918,7 @@ bool Reader::parse_number(VM& vm, std::vector<Value>& emissions) {
 }
 
 bool Reader::parse_string_value(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
   const State saved = save_state();
   if (at_end() || peek() != '"') {
     return false;
@@ -889,6 +1087,7 @@ bool Reader::handler_failed() const { return handler_failed_flag; }
 
 void Reader::push_warning(VM& vm, std::vector<Value>& emissions, std::string_view message,
                           SourceLocation location) {
+  GCRoot emissions_root(vm.heap, &emissions);
   const Value message_value = Value::from_string(vm.heap.allocate_string(message), location);
   const std::array<Value, 1> fields{message_value};
   emissions.push_back(make_ctor(vm, "warn", fields, location));
@@ -896,6 +1095,8 @@ void Reader::push_warning(VM& vm, std::vector<Value>& emissions, std::string_vie
 
 void Reader::read_line_contents(VM& vm, std::vector<Value>& emissions,
                                 std::vector<Value>& warnings) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  GCRoot warnings_root(vm.heap, &warnings);
   std::string plain;
   std::optional<std::size_t> plain_start;
   while (!at_end() && !was_interrupted) {

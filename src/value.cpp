@@ -7,6 +7,7 @@
 #include <new>
 #include <system_error>
 #include <type_traits>
+#include <utility>
 
 namespace hazar {
 
@@ -173,6 +174,134 @@ Heap::~Heap() {
     ::operator delete(current);
     current = next;
   }
+  head = nullptr;
+  live_count = 0;
+}
+
+void Heap::set_root_marker(std::function<void(Heap&)> marker) { root_marker = std::move(marker); }
+
+void Heap::add_root(GCRoot* root) {
+  root->prev = nullptr;
+  root->next = roots;
+  if (roots != nullptr) {
+    roots->prev = root;
+  }
+  roots = root;
+}
+
+void Heap::remove_root(GCRoot* root) {
+  if (root->prev != nullptr) {
+    root->prev->next = root->next;
+  } else {
+    roots = root->next;
+  }
+  if (root->next != nullptr) {
+    root->next->prev = root->prev;
+  }
+  root->prev = nullptr;
+  root->next = nullptr;
+}
+
+void Heap::maybe_collect() {
+  if (collecting) {
+    return;
+  }
+  if (threshold == 0 || allocations_since_collection >= threshold) {
+    collect();
+  }
+}
+
+void Heap::mark_value(const Value& value) {
+  switch (value.type) {
+  case ValueType::STRING:
+    if (value.string != nullptr) {
+      mark_header(&value.string->header);
+    }
+    break;
+  case ValueType::OBJECT:
+    if (value.object != nullptr) {
+      mark_header(&value.object->header);
+    }
+    break;
+  case ValueType::CLOSURE:
+    if (value.closure != nullptr) {
+      mark_header(&value.closure->header);
+    }
+    break;
+  default:
+    break;
+  }
+}
+
+void Heap::mark_header(GCHeader* header_to_mark) {
+  if (header_to_mark == nullptr || header_to_mark->mark) {
+    return;
+  }
+  header_to_mark->mark = true;
+  switch (header_to_mark->type) {
+  case GcType::STRING:
+    break;
+  case GcType::OBJECT: {
+    auto* object = reinterpret_cast<Object*>(header_to_mark);
+    for (const Value& field : object->fields()) {
+      mark_value(field);
+    }
+    break;
+  }
+  case GcType::BUFFER:
+    break;
+  case GcType::CLOSURE: {
+    auto* closure = reinterpret_cast<Closure*>(header_to_mark);
+    if (closure->upvalues != nullptr) {
+      mark_header(&closure->upvalues->header);
+      for (Upvalue* upvalue : closure->captures()) {
+        if (upvalue != nullptr) {
+          mark_value(upvalue->value());
+        }
+      }
+    }
+    for (const Value& text_value : closure->text()) {
+      mark_value(text_value);
+    }
+    break;
+  }
+  }
+}
+
+void Heap::collect() {
+  if (collecting) {
+    return;
+  }
+  collecting = true;
+  for (GCHeader* current = head; current != nullptr; current = current->next) {
+    current->mark = false;
+  }
+  for (GCRoot* root = roots; root != nullptr; root = root->next) {
+    root->mark();
+  }
+  if (root_marker) {
+    root_marker(*this);
+  }
+  sweep();
+  ++collections;
+  allocations_since_collection = 0;
+  collecting = false;
+}
+
+void Heap::sweep() {
+  GCHeader** link = &head;
+  while (*link != nullptr) {
+    GCHeader* current = *link;
+    if (current->mark) {
+      link = &current->next;
+    } else {
+      *link = current->next;
+      ::operator delete(current);
+      if (live_count > 0) {
+        --live_count;
+      }
+    }
+  }
 }
 
 void Heap::register_header(GCHeader* header) {
@@ -180,21 +309,26 @@ void Heap::register_header(GCHeader* header) {
   assert(header->next == nullptr);
   header->next = head;
   head = header;
+  ++live_count;
+  ++allocations_since_collection;
 }
 
 String* Heap::allocate_string(std::string_view value) {
+  maybe_collect();
   String* result = String::create(value);
   register_header(&result->header);
   return result;
 }
 
 Object* Heap::allocate_object(SymbolId symbol, std::uint32_t field_count) {
+  maybe_collect();
   Object* result = Object::create(symbol, field_count);
   register_header(&result->header);
   return result;
 }
 
 Buffer* Heap::allocate_buffer(std::size_t size) {
+  maybe_collect();
   void* storage = ::operator new(sizeof(Buffer) + size);
   auto* result = new (storage) Buffer{GCHeader{false, GcType::BUFFER, nullptr}};
   register_header(&result->header);
@@ -202,6 +336,7 @@ Buffer* Heap::allocate_buffer(std::size_t size) {
 }
 
 Closure* Heap::allocate_closure(std::uint32_t capture_count, std::span<const Value> text) {
+  maybe_collect();
   void* storage =
       ::operator new(sizeof(Closure) + sizeof(Value) * static_cast<std::size_t>(text.size()));
   auto* result = new (storage) Closure{GCHeader{false, GcType::CLOSURE, nullptr}, capture_count,
@@ -209,9 +344,187 @@ Closure* Heap::allocate_closure(std::uint32_t capture_count, std::span<const Val
   for (std::size_t i = 0; i < text.size(); ++i) {
     std::construct_at(&result->text()[i], text[i]);
   }
-  result->upvalues = allocate_buffer(sizeof(Upvalue*) * static_cast<std::size_t>(capture_count));
   register_header(&result->header);
+  GCRoot root(*this, &result->header);
+  result->upvalues = allocate_buffer(sizeof(Upvalue*) * static_cast<std::size_t>(capture_count));
   return result;
+}
+
+std::size_t Heap::live_allocations() const { return live_count; }
+
+std::size_t Heap::collection_count() const { return collections; }
+
+void Heap::set_gc_threshold(std::size_t new_threshold) { threshold = new_threshold; }
+
+std::size_t Heap::gc_threshold() const { return threshold; }
+
+GCRoot::GCRoot(Heap& heap_ref, Value input) : heap(&heap_ref), kind(RootKind::VALUE) {
+  value_storage = input;
+  link(heap->roots);
+}
+
+GCRoot::GCRoot(Heap& heap_ref, Value* slot_ref)
+    : heap(&heap_ref), kind(RootKind::SLOT), slot(slot_ref) {
+  link(heap->roots);
+}
+
+GCRoot::GCRoot(Heap& heap_ref, GCHeader* header_ref)
+    : heap(&heap_ref), kind(RootKind::HEADER), header(header_ref) {
+  link(heap->roots);
+}
+
+GCRoot::GCRoot(Heap& heap_ref, std::vector<Value>* vector_ref)
+    : heap(&heap_ref), kind(RootKind::VECTOR), vector(vector_ref) {
+  link(heap->roots);
+}
+
+GCRoot::GCRoot(Heap& heap_ref, std::span<const Value> span_ref)
+    : heap(&heap_ref), kind(RootKind::SPAN), span_data(span_ref.data()),
+      span_size(span_ref.size()) {
+  link(heap->roots);
+}
+
+GCRoot::~GCRoot() {
+  if (heap != nullptr) {
+    heap->remove_root(this);
+    heap = nullptr;
+  }
+}
+
+void GCRoot::link(GCRoot*& head) {
+  prev = nullptr;
+  next = head;
+  if (head != nullptr) {
+    head->prev = this;
+  }
+  head = this;
+}
+
+GCRoot::GCRoot(GCRoot&& other) noexcept {
+  heap = other.heap;
+  kind = other.kind;
+  value_storage = other.value_storage;
+  slot = other.slot;
+  header = other.header;
+  vector = other.vector;
+  span_data = other.span_data;
+  span_size = other.span_size;
+  prev = other.prev;
+  next = other.next;
+  if (heap != nullptr) {
+    if (prev != nullptr) {
+      prev->next = this;
+    } else if (heap->roots == &other) {
+      heap->roots = this;
+    }
+    if (next != nullptr) {
+      next->prev = this;
+    }
+  }
+  other.heap = nullptr;
+  other.prev = nullptr;
+  other.next = nullptr;
+}
+
+GCRoot& GCRoot::operator=(GCRoot&& other) noexcept {
+  if (this == &other) {
+    return *this;
+  }
+  if (heap != nullptr) {
+    heap->remove_root(this);
+  }
+  heap = other.heap;
+  kind = other.kind;
+  value_storage = other.value_storage;
+  slot = other.slot;
+  header = other.header;
+  vector = other.vector;
+  span_data = other.span_data;
+  span_size = other.span_size;
+  prev = other.prev;
+  next = other.next;
+  if (heap != nullptr) {
+    if (prev != nullptr) {
+      prev->next = this;
+    } else if (heap->roots == &other) {
+      heap->roots = this;
+    }
+    if (next != nullptr) {
+      next->prev = this;
+    }
+  }
+  other.heap = nullptr;
+  other.prev = nullptr;
+  other.next = nullptr;
+  return *this;
+}
+
+Value& GCRoot::value() {
+  if (kind == RootKind::SLOT && slot != nullptr) {
+    return *slot;
+  }
+  return value_storage;
+}
+
+const Value& GCRoot::value() const {
+  if (kind == RootKind::SLOT && slot != nullptr) {
+    return *slot;
+  }
+  return value_storage;
+}
+
+void GCRoot::set(Value input) {
+  if (kind == RootKind::SLOT && slot != nullptr) {
+    *slot = input;
+  } else if (kind == RootKind::VALUE) {
+    value_storage = input;
+  } else if (kind == RootKind::HEADER) {
+    switch (input.type) {
+    case ValueType::STRING:
+      header = input.string != nullptr ? &input.string->header : nullptr;
+      break;
+    case ValueType::OBJECT:
+      header = input.object != nullptr ? &input.object->header : nullptr;
+      break;
+    case ValueType::CLOSURE:
+      header = input.closure != nullptr ? &input.closure->header : nullptr;
+      break;
+    default:
+      header = nullptr;
+      break;
+    }
+  }
+}
+
+void GCRoot::mark() const {
+  if (heap == nullptr) {
+    return;
+  }
+  switch (kind) {
+  case RootKind::VALUE:
+    heap->mark_value(value_storage);
+    break;
+  case RootKind::SLOT:
+    if (slot != nullptr) {
+      heap->mark_value(*slot);
+    }
+    break;
+  case RootKind::HEADER:
+    heap->mark_header(header);
+    break;
+  case RootKind::VECTOR:
+    if (vector != nullptr) {
+      for (const Value& entry : *vector) {
+        heap->mark_value(entry);
+      }
+    }
+    break;
+  case RootKind::SPAN:
+    for (std::size_t i = 0; i < span_size; ++i) {
+      heap->mark_value(span_data[i]);
+    }
+    break;
+  }
 }
 
 namespace {

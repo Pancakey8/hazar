@@ -1,0 +1,4 @@
+::
+foo: { emit 1 }
+bar: @{ emit 2 }
+::

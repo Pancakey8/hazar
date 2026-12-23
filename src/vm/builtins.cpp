@@ -47,11 +47,11 @@ void emit_warning(VM& vm, std::vector<Value>& emissions, std::string_view messag
   emissions.push_back(make_diagnostic(vm, vm.warn_symbol, message, location));
 }
 
-bool emit_error(VM& vm, std::vector<Value>& emissions, std::string_view message,
-                SourceLocation location) {
+Result emit_error(VM& vm, std::vector<Value>& emissions, std::string_view message,
+                  SourceLocation location) {
   emissions.clear();
   emissions.push_back(make_diagnostic(vm, vm.error_symbol, message, location));
-  return true;
+  return Result::interrupt();
 }
 
 bool all_numbers(std::span<Value> args) {
@@ -98,7 +98,7 @@ template <FixedString Operation> Function make_arithmetic_function() {
   return make_function(
       2, VARIADIC,
       [](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
-         SourceLocation call_site) -> bool {
+         SourceLocation call_site) -> Result {
         constexpr std::string_view operation = Operation.view();
         const SourceLocation location = call_site;
         if (args.size() < 2) {
@@ -168,81 +168,102 @@ template <FixedString Operation> Function make_arithmetic_function() {
         if (zero_division) {
           emit_warning(vm, emissions, "division by zero", location);
         }
-        return false;
+        return Result::normal();
       });
 }
 
-bool call_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
-                   SourceLocation location) {
+Result call_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                     SourceLocation location, SymbolId work_symbol) {
   if (args.size() != 1) {
     return emit_error(vm, emissions, "call expects one argument", location);
   }
   if (!args[0].is_closure() || args[0].closure == nullptr) {
     return emit_error(vm, emissions, "call expects a closure", location);
   }
-  return eval::invoke_closure(vm, args[0].closure, emissions, location);
+  return eval::invoke_closure(vm, args[0].closure, emissions, location, work_symbol);
 }
 
-bool do_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions, SourceLocation) {
+Result do_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions, SourceLocation) {
+  EmissionScope emission_scope(vm, emissions);
   std::vector<Value> last_values;
   std::vector<Value> diagnostics;
+  GCRoot last_root(vm.heap, &last_values);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
   for (const Value& arg : args) {
     std::vector<Value> result;
-    if (eval::evaluate_value(vm, arg, result)) {
+    GCRoot result_root(vm.heap, &result);
+    Result status = eval::evaluate_value(vm, arg, result);
+    if (!status.is_normal()) {
+      if (status.is_exit()) {
+        emissions.insert(emissions.end(), result.begin(), result.end());
+        return status;
+      }
       emissions = std::move(result);
-      return true;
+      return status;
     }
     std::vector<Value> values;
     std::vector<Value> arg_diagnostics;
+    GCRoot values_root(vm.heap, &values);
+    GCRoot arg_diagnostics_root(vm.heap, &arg_diagnostics);
     eval::split_emissions(vm, result, values, arg_diagnostics);
     last_values = std::move(values);
     diagnostics.insert(diagnostics.end(), arg_diagnostics.begin(), arg_diagnostics.end());
   }
   emissions.insert(emissions.end(), last_values.begin(), last_values.end());
   emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
-  return false;
+  return Result::normal();
 }
 
-bool quiet_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions, SourceLocation) {
+Result quiet_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation) {
   if (args.empty()) {
-    return false;
+    return Result::normal();
   }
+  EmissionScope emission_scope(vm, emissions);
   std::vector<Value> result;
-  if (eval::evaluate_value(vm, args.front(), result)) {
+  GCRoot result_root(vm.heap, &result);
+  Result status = eval::evaluate_value(vm, args.front(), result);
+  if (!status.is_normal()) {
+    if (status.is_exit()) {
+      emissions.insert(emissions.end(), result.begin(), result.end());
+      return status;
+    }
     emissions = std::move(result);
-    return true;
+    return status;
   }
   std::vector<Value> values;
   std::vector<Value> diagnostics;
   eval::split_emissions(vm, result, values, diagnostics);
   emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
-  return false;
+  return Result::normal();
 }
 
 Function make_constructor_wrap(SymbolId ctor_symbol) {
   return make_function(1, VARIADIC,
                        [ctor_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
-                                     SourceLocation location) -> bool {
+                                     SourceLocation location) -> Result {
                          const std::span<const Value> fields(args.data(), args.size());
                          emissions.push_back(vm.make_object(ctor_symbol, fields, location));
-                         return false;
+                         return Result::normal();
                        });
 }
 
 Function make_heading_reader(SymbolId ctor_symbol) {
   return make_function(0, 0,
                        [ctor_symbol](VM& vm, std::span<Value>, std::vector<Value>& emissions,
-                                     SourceLocation) -> bool {
+                                     SourceLocation) -> Result {
                          while (!vm.reader.at_end() &&
                                 (vm.reader.peek() == ' ' || vm.reader.peek() == '\t')) {
                            vm.reader.advance(1);
                          }
                          std::vector<Value> content;
                          std::vector<Value> warnings;
+                         GCRoot content_root(vm.heap, &content);
+                         GCRoot warnings_root(vm.heap, &warnings);
                          vm.reader.read_line_contents(vm, content, warnings);
                          if (content.empty()) {
                            vm.reader.fail_handler();
-                           return false;
+                           return Result::normal();
                          }
                          if (!vm.reader.at_end() && vm.reader.peek() == '\r') {
                            vm.reader.advance(1);
@@ -256,7 +277,7 @@ Function make_heading_reader(SymbolId ctor_symbol) {
                          const std::span<const Value> fields(content.data(), content.size());
                          emissions.push_back(vm.make_object(ctor_symbol, fields, location));
                          emissions.insert(emissions.end(), warnings.begin(), warnings.end());
-                         return false;
+                         return Result::normal();
                        });
 }
 
@@ -282,11 +303,23 @@ void register_functions(VM& vm) {
   (void)vm.define_function("sub", make_arithmetic_function<fixed_string("sub")>());
   (void)vm.define_function("mult", make_arithmetic_function<fixed_string("mult")>());
   (void)vm.define_function("div", make_arithmetic_function<fixed_string("div")>());
-  (void)vm.define_function("call", make_function(1, 1, call_function));
+  const SymbolId call_symbol = vm.intern("call");
+  (void)vm.define_function(
+      "call",
+      make_function(1, 1,
+                    [call_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                  SourceLocation location) -> Result {
+                      return call_function(vm, args, emissions, location, call_symbol);
+                    }));
   (void)vm.define_function("do", make_function(1, VARIADIC, do_function, true));
   (void)vm.define_function("quiet", make_function(1, 1, quiet_function, true));
   vm.let_symbol = vm.intern("let");
   vm.block_symbol = vm.intern("block");
+  vm.rawblock_symbol = vm.intern("rawblock");
+  vm.emit_symbol = vm.intern("emit");
+  vm.throw_symbol = vm.intern("throw");
+  vm.exit_symbol = vm.intern("exit");
+  vm.label_symbol = vm.intern("label");
 }
 
 void register_escapes(VM& vm) {
