@@ -2,6 +2,7 @@
 
 #include <hazar/vm.hpp>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -92,8 +93,24 @@ void Reader::read(VM& vm, std::vector<Value>& emissions) {
   was_interrupted = false;
   handler_failed_flag = false;
   active_escape_start.reset();
+  failure.reset();
+  function_depth = 0;
   read_document(vm, emissions);
 }
+
+bool Reader::failure_pending() const { return failure.has_value(); }
+
+void Reader::fail(std::string message) {
+  if (!failure) {
+    failure = ReadFailure{std::move(message), position};
+    return;
+  }
+  if (position > failure->position) {
+    failure->position = position;
+  }
+}
+
+void Reader::clear_failure() { failure.reset(); }
 
 bool Reader::interrupted() const { return was_interrupted; }
 
@@ -223,7 +240,7 @@ void Reader::read_document(VM& vm, std::vector<Value>& emissions) {
     }
     if (peek() == '\\') {
       flush_plain(vm, plain, plain_start, emissions, position);
-      handle_backslash(vm, plain, plain_start, emissions, emissions);
+      handle_backslash(vm, emissions, emissions);
       continue;
     }
     if (try_wrap_escape(vm, plain, plain_start, emissions, emissions)) {
@@ -284,9 +301,16 @@ void Reader::read_statement_block(VM& vm, std::vector<Value>& emissions,
       split_emissions(vm, parsed, statement_values, statement_diagnostics);
       contents.insert(contents.end(), statement_diagnostics.begin(), statement_diagnostics.end());
       contents.insert(contents.end(), statement_values.begin(), statement_values.end());
-    } else {
-      skip_to_line_end();
+      continue;
     }
+    if (!failure) {
+      fail("invalid statement");
+    }
+    const std::string message = failure->message;
+    clear_failure();
+    collapse_statement_context();
+    push_reader_error(vm, emissions, message, make_location(block_start, position));
+    return;
   }
   if (contents.empty()) {
     return;
@@ -299,6 +323,26 @@ void Reader::read_statement_block(VM& vm, std::vector<Value>& emissions,
     block = make_ctor(vm, "quiet", wrapped, location);
   }
   emissions.push_back(block);
+}
+
+void Reader::collapse_statement_context() {
+  while (!at_end()) {
+    if (beginning_of_line) {
+      if (const auto closing = marker_length()) {
+        advance(*closing);
+        return;
+      }
+    }
+    advance(1);
+  }
+}
+
+void Reader::push_reader_error(VM& vm, std::vector<Value>& emissions, std::string_view message,
+                               SourceLocation location) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  const Value message_value = Value::from_string(vm.heap.allocate_string(message), location);
+  const std::array<Value, 1> fields{message_value};
+  emissions.push_back(make_ctor(vm, "error", fields, location));
 }
 
 bool Reader::read_wrap_content(VM& vm, std::vector<Value>& content, std::vector<Value>& warnings,
@@ -322,7 +366,7 @@ bool Reader::read_wrap_content(VM& vm, std::vector<Value>& content, std::vector<
     }
     if (peek() == '\\') {
       flush_plain(vm, plain, plain_start, content, position);
-      handle_backslash(vm, plain, plain_start, content, warnings);
+      handle_backslash(vm, content, warnings);
       continue;
     }
     if (try_wrap_escape(vm, plain, plain_start, content, warnings)) {
@@ -433,8 +477,7 @@ bool Reader::try_reading_escape(VM& vm, std::string& plain, std::optional<std::s
   return true;
 }
 
-void Reader::handle_backslash(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
-                              std::vector<Value>& emissions, std::vector<Value>& warnings) {
+void Reader::handle_backslash(VM& vm, std::vector<Value>& emissions, std::vector<Value>& warnings) {
   GCRoot emissions_root(vm.heap, &emissions);
   GCRoot warnings_root(vm.heap, &warnings);
   const std::size_t start = position;
@@ -454,9 +497,15 @@ void Reader::handle_backslash(VM& vm, std::string& plain, std::optional<std::siz
     warnings.insert(warnings.end(), parsed.begin() + 1, parsed.end());
     return;
   }
+  if (!failure) {
+    fail("invalid expression");
+  }
+  const std::size_t failure_position = std::max(failure->position, saved.position + 1);
+  const std::string message = failure->message;
   restore_state(saved);
-  advance(1);
-  append_plain(plain, plain_start, '\\', start);
+  advance(std::min(failure_position, source.size()) - saved.position);
+  push_reader_error(vm, emissions, message, make_location(saved.position, position));
+  clear_failure();
 }
 
 void Reader::flush_plain(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
@@ -494,21 +543,49 @@ bool Reader::parse_statement(VM& vm, std::vector<Value>& emissions) {
   if (parse_let_statement(vm, emissions)) {
     return true;
   }
+  if (failure) {
+    restore_state(saved);
+    return false;
+  }
+  restore_state(saved);
+  if (parse_fun_statement(vm, emissions)) {
+    return true;
+  }
+  if (failure) {
+    restore_state(saved);
+    return false;
+  }
   restore_state(saved);
   if (parse_emit_statement(vm, emissions)) {
     return true;
+  }
+  if (failure) {
+    restore_state(saved);
+    return false;
   }
   restore_state(saved);
   if (parse_throw_statement(vm, emissions)) {
     return true;
   }
+  if (failure) {
+    restore_state(saved);
+    return false;
+  }
   restore_state(saved);
   if (parse_exit_statement(vm, emissions)) {
     return true;
   }
+  if (failure) {
+    restore_state(saved);
+    return false;
+  }
   restore_state(saved);
   if (parse_label_statement(vm, emissions)) {
     return true;
+  }
+  if (failure) {
+    restore_state(saved);
+    return false;
   }
   restore_state(saved);
   if (parse_comment()) {
@@ -542,12 +619,14 @@ bool Reader::parse_let_statement(VM& vm, std::vector<Value>& emissions) {
   const std::size_t name_start = position;
   auto name = parse_name();
   if (!name) {
+    fail("let: expected a name");
     restore_state(saved);
     return false;
   }
   const std::size_t name_end = position;
   skip_ws();
   if (at_end() || peek() != '=') {
+    fail("let: expected '='");
     restore_state(saved);
     return false;
   }
@@ -556,6 +635,9 @@ bool Reader::parse_let_statement(VM& vm, std::vector<Value>& emissions) {
   std::vector<Value> expression;
   GCRoot expression_root(vm.heap, &expression);
   if (!parse_expression(vm, expression) || expression.empty()) {
+    if (!failure) {
+      fail("let: expected an expression");
+    }
     restore_state(saved);
     return false;
   }
@@ -565,6 +647,150 @@ bool Reader::parse_let_statement(VM& vm, std::vector<Value>& emissions) {
   const std::array<Value, 2> fields{name_value, expression.front()};
   emissions.push_back(make_ctor(vm, "let", fields, location));
   emissions.insert(emissions.end(), expression.begin() + 1, expression.end());
+  return true;
+}
+
+bool Reader::parse_fun_statement(VM& vm, std::vector<Value>& emissions) {
+  GCRoot emissions_root(vm.heap, &emissions);
+  const State saved = save_state();
+  bool is_macro = false;
+  if (remaining().starts_with("fun") && position + 3 < source.size() &&
+      is_ws(source[position + 3])) {
+    advance(3);
+  } else if (remaining().starts_with("macro") && position + 5 < source.size() &&
+             is_ws(source[position + 5])) {
+    is_macro = true;
+    advance(5);
+  } else {
+    return false;
+  }
+  if (function_depth > 0) {
+    fail("function cannot be defined inside a function");
+    restore_state(saved);
+    return false;
+  }
+  skip_ws();
+  const std::size_t name_start = position;
+  auto name = parse_name();
+  if (!name) {
+    fail("fun: expected a name");
+    restore_state(saved);
+    return false;
+  }
+  const std::size_t name_end = position;
+  skip_ws();
+  if (at_end() || peek() != '(') {
+    fail("fun: expected '('");
+    restore_state(saved);
+    return false;
+  }
+  advance(1);
+  skip_ws();
+  std::vector<SymbolId> required;
+  std::vector<SymbolId> optional;
+  if (!at_end() && peek() == ')') {
+    advance(1);
+  } else {
+    bool in_optional = false;
+    while (true) {
+      auto parameter = parse_name();
+      if (!parameter) {
+        fail("fun: expected an argument name");
+        restore_state(saved);
+        return false;
+      }
+      bool is_optional = false;
+      if (!at_end() && peek() == '?') {
+        advance(1);
+        is_optional = true;
+        in_optional = true;
+      }
+      if (in_optional && !is_optional) {
+        fail("fun: required argument after optional argument");
+        restore_state(saved);
+        return false;
+      }
+      (is_optional ? optional : required).push_back(vm.intern(*parameter));
+      skip_ws();
+      if (at_end()) {
+        fail("fun: expected ')'");
+        restore_state(saved);
+        return false;
+      }
+      if (peek() == ',') {
+        advance(1);
+        skip_ws();
+        continue;
+      }
+      if (peek() == ')') {
+        advance(1);
+        break;
+      }
+      fail("fun: expected ',' or ')'");
+      restore_state(saved);
+      return false;
+    }
+  }
+  for (std::size_t i = 0; i < required.size(); ++i) {
+    for (std::size_t j = i + 1; j < required.size(); ++j) {
+      if (required[i] == required[j]) {
+        fail("fun: duplicate argument name");
+        restore_state(saved);
+        return false;
+      }
+    }
+    for (const SymbolId symbol : optional) {
+      if (required[i] == symbol) {
+        fail("fun: duplicate argument name");
+        restore_state(saved);
+        return false;
+      }
+    }
+  }
+  for (std::size_t i = 0; i < optional.size(); ++i) {
+    for (std::size_t j = i + 1; j < optional.size(); ++j) {
+      if (optional[i] == optional[j]) {
+        fail("fun: duplicate argument name");
+        restore_state(saved);
+        return false;
+      }
+    }
+  }
+  while (!at_end() && (peek() == ' ' || peek() == '\t')) {
+    advance(1);
+  }
+  if (at_end() || peek() != '{') {
+    fail("fun: expected a body");
+    restore_state(saved);
+    return false;
+  }
+  ++function_depth;
+  std::vector<Value> statements;
+  GCRoot statements_root(vm.heap, &statements);
+  bool raw = false;
+  if (!parse_body(vm, statements, false, raw)) {
+    --function_depth;
+    restore_state(saved);
+    return false;
+  }
+  --function_depth;
+  const SourceLocation location = make_location(saved.position, position);
+  const SourceLocation name_location = make_location(name_start, name_end);
+  std::vector<Value> fields;
+  GCRoot fields_root(vm.heap, &fields);
+  fields.push_back(Value::from_symbol(vm.intern(*name), name_location));
+  std::vector<Value> required_values;
+  for (const SymbolId symbol : required) {
+    required_values.push_back(Value::from_symbol(symbol));
+  }
+  fields.push_back(make_ctor(vm, "array", required_values, location));
+  std::vector<Value> optional_values;
+  for (const SymbolId symbol : optional) {
+    optional_values.push_back(Value::from_symbol(symbol));
+  }
+  fields.push_back(make_ctor(vm, "array", optional_values, location));
+  fields.push_back(make_ctor(vm, "block", statements, location));
+  emissions.push_back(make_ctor(vm, is_macro ? "defmacro" : "defun", fields, location));
   return true;
 }
 
@@ -582,6 +808,9 @@ bool Reader::parse_emit_statement(VM& vm, std::vector<Value>& emissions) {
   std::vector<Value> expression;
   GCRoot expression_root(vm.heap, &expression);
   if (!parse_expression(vm, expression) || expression.empty()) {
+    if (!failure) {
+      fail("emit: expected an expression");
+    }
     restore_state(saved);
     return false;
   }
@@ -606,6 +835,9 @@ bool Reader::parse_throw_statement(VM& vm, std::vector<Value>& emissions) {
   std::vector<Value> expression;
   GCRoot expression_root(vm.heap, &expression);
   if (!parse_expression(vm, expression) || expression.empty()) {
+    if (!failure) {
+      fail("throw: expected an expression");
+    }
     restore_state(saved);
     return false;
   }
@@ -640,23 +872,34 @@ bool Reader::parse_exit_statement(VM& vm, std::vector<Value>& emissions) {
       has_operand = true;
     }
   }
-  std::vector<Value> expression;
-  GCRoot expression_root(vm.heap, &expression);
-  if (has_operand) {
-    skip_ws();
-    if (!parse_expression(vm, expression) || expression.empty()) {
-      restore_state(saved);
-      return false;
-    }
-  }
-  const SourceLocation location = make_location(saved.position, position);
-  if (expression.empty()) {
+  if (!has_operand) {
+    const SourceLocation location = make_location(saved.position, position);
     emissions.push_back(make_ctor(vm, "exit", {}, location));
     return true;
   }
-  const std::array<Value, 1> fields{expression.front()};
-  emissions.push_back(make_ctor(vm, "exit", fields, location));
-  emissions.insert(emissions.end(), expression.begin() + 1, expression.end());
+  while (!at_end() && (peek() == ' ' || peek() == '\t')) {
+    advance(1);
+  }
+  bool dynamic = false;
+  if (!at_end() && peek() == '@') {
+    dynamic = true;
+    advance(1);
+  }
+  auto name = parse_name();
+  if (!name) {
+    fail("exit: expected a name");
+    restore_state(saved);
+    return false;
+  }
+  const SourceLocation location = make_location(saved.position, position);
+  const Value name_value = Value::from_symbol(vm.intern(*name), location);
+  if (dynamic) {
+    const std::array<Value, 2> fields{name_value, Value::from_bool(true)};
+    emissions.push_back(make_ctor(vm, "exit", fields, location));
+  } else {
+    const std::array<Value, 1> fields{name_value};
+    emissions.push_back(make_ctor(vm, "exit", fields, location));
+  }
   return true;
 }
 
@@ -675,37 +918,13 @@ bool Reader::parse_label_statement(VM& vm, std::vector<Value>& emissions) {
   }
   advance(1);
   skip_ws();
-  bool raw = false;
-  if (!at_end() && peek() == '{') {
-    raw = false;
-  } else if (remaining().starts_with("@{")) {
-    raw = true;
-    advance(1);
-  } else {
-    restore_state(saved);
-    return false;
-  }
   const std::size_t body_start = position;
-  advance(1);
+  bool raw = false;
   std::vector<Value> statements;
   GCRoot statements_root(vm.heap, &statements);
-  while (true) {
-    skip_ws();
-    if (at_end()) {
-      restore_state(saved);
-      return false;
-    }
-    if (peek() == '}') {
-      advance(1);
-      break;
-    }
-    std::vector<Value> statement;
-    GCRoot statement_root(vm.heap, &statement);
-    if (!parse_statement(vm, statement)) {
-      restore_state(saved);
-      return false;
-    }
-    statements.insert(statements.end(), statement.begin(), statement.end());
+  if (!parse_body(vm, statements, true, raw)) {
+    restore_state(saved);
+    return false;
   }
   const SourceLocation body_location = make_location(body_start, position);
   const SourceLocation name_location = make_location(name_start, name_end);
@@ -716,6 +935,44 @@ bool Reader::parse_label_statement(VM& vm, std::vector<Value>& emissions) {
   const std::array<Value, 2> fields{name_value, body};
   emissions.push_back(make_ctor(vm, "label", fields, make_location(saved.position, position)));
   return true;
+}
+
+bool Reader::parse_body(VM& vm, std::vector<Value>& statements, bool allow_raw, bool& raw) {
+  GCRoot statements_root(vm.heap, &statements);
+  raw = false;
+  if (at_end()) {
+    fail("expected a body");
+    return false;
+  }
+  if (peek() == '{') {
+    advance(1);
+  } else if (allow_raw && remaining().starts_with("@{")) {
+    raw = true;
+    advance(2);
+  } else {
+    fail("expected a body");
+    return false;
+  }
+  while (true) {
+    skip_ws();
+    if (at_end()) {
+      fail("unterminated body");
+      return false;
+    }
+    if (peek() == '}') {
+      advance(1);
+      return true;
+    }
+    std::vector<Value> statement;
+    GCRoot statement_root(vm.heap, &statement);
+    if (!parse_statement(vm, statement)) {
+      if (!failure) {
+        fail("expected a statement");
+      }
+      return false;
+    }
+    statements.insert(statements.end(), statement.begin(), statement.end());
+  }
 }
 
 bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
@@ -732,11 +989,15 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
     std::vector<Value> statement;
     GCRoot statement_root(vm.heap, &statement);
     if (!parse_statement(vm, statement) || statement.empty()) {
+      if (!failure) {
+        fail("block: expected a statement");
+      }
       restore_state(saved);
       return false;
     }
     skip_ws();
     if (at_end() || peek() != '}') {
+      fail("block: expected '}'");
       restore_state(saved);
       return false;
     }
@@ -747,6 +1008,7 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
   }
   if (c == '"') {
     if (!parse_string_value(vm, emissions)) {
+      fail("string: invalid literal");
       restore_state(saved);
       return false;
     }
@@ -754,6 +1016,7 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
   }
   if (c == '+' || c == '-' || is_digit(c)) {
     if (!parse_number(vm, emissions)) {
+      fail("number: invalid literal");
       restore_state(saved);
       return false;
     }
@@ -781,6 +1044,9 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
         std::vector<Value> argument;
         GCRoot argument_root(vm.heap, &argument);
         if (!parse_expression(vm, argument) || argument.empty()) {
+          if (!failure) {
+            fail("call: expected an argument");
+          }
           restore_state(saved);
           return false;
         }
@@ -788,6 +1054,7 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
         warnings.insert(warnings.end(), argument.begin() + 1, argument.end());
         skip_ws();
         if (at_end()) {
+          fail("call: expected ')'");
           restore_state(saved);
           return false;
         }
@@ -800,6 +1067,7 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
           advance(1);
           break;
         }
+        fail("call: expected ',' or ')'");
         restore_state(saved);
         return false;
       }
@@ -812,25 +1080,12 @@ bool Reader::parse_expression(VM& vm, std::vector<Value>& emissions) {
   bool has_body = false;
   if (!at_end() && peek() == '{') {
     has_body = true;
-    advance(1);
     std::vector<Value> statements;
     GCRoot statements_root(vm.heap, &statements);
-    while (true) {
-      skip_ws();
-      if (at_end()) {
-        restore_state(saved);
-        return false;
-      }
-      if (peek() == '}') {
-        advance(1);
-        break;
-      }
-      std::vector<Value> statement;
-      if (!parse_statement(vm, statement)) {
-        restore_state(saved);
-        return false;
-      }
-      statements.insert(statements.end(), statement.begin(), statement.end());
+    bool raw = false;
+    if (!parse_body(vm, statements, false, raw)) {
+      restore_state(saved);
+      return false;
     }
     if (!statements.empty()) {
       args.push_back(make_ctor(vm, "block",
@@ -1105,7 +1360,7 @@ void Reader::read_line_contents(VM& vm, std::vector<Value>& emissions,
     }
     if (peek() == '\\') {
       flush_plain(vm, plain, plain_start, emissions, position);
-      handle_backslash(vm, plain, plain_start, emissions, warnings);
+      handle_backslash(vm, emissions, warnings);
       continue;
     }
     if (try_wrap_escape(vm, plain, plain_start, emissions, warnings)) {

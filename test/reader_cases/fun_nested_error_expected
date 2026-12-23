@@ -1,0 +1,1 @@
+\error("function cannot be defined inside a function")

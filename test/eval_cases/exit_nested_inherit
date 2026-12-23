@@ -1,0 +1,11 @@
+::
+outer: {
+  call {
+    call {
+      exit outer
+    }
+  }
+  emit 9
+}
+emit 10
+::

@@ -58,6 +58,27 @@ bool run_quote_macro_test() {
   return true;
 }
 
+bool run_function_capture_test() {
+  hazar::VM vm{"::\nfun foo(x, y?) {\n  add(x, y)\n}\n::\n"};
+  (void)run(vm);
+  const hazar::SymbolId foo = vm.intern("foo");
+  const auto it = vm.functions.find(foo);
+  if (it == vm.functions.end()) {
+    return false;
+  }
+  const auto* user = std::get_if<hazar::UserFunction>(&it->second.implementation);
+  if (user == nullptr || user->body == nullptr) {
+    return false;
+  }
+  if (user->parameters.size() != 2) {
+    return false;
+  }
+  if (user->body->capture_count != 0 || user->body->work_capture_count != 0) {
+    return false;
+  }
+  return true;
+}
+
 bool run_declare_over_test() {
   hazar::VM vm{"::\nlet x = 5\n::\n\\call {\n  foo()\n  add(x, 3)\n}\n"};
   const hazar::SymbolId x = vm.intern("x");
@@ -91,7 +112,8 @@ bool run_declare_over_test() {
 int main() {
   std::size_t passed = 0;
   std::size_t failed = 0;
-  for (const auto& test : {run_quote_macro_test, run_declare_over_test}) {
+  for (const auto& test :
+       {run_quote_macro_test, run_function_capture_test, run_declare_over_test}) {
     if (test()) {
       ++passed;
     } else {

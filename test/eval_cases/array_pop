@@ -1,0 +1,6 @@
+::
+let a = array(1, 2)
+emit pop(a)
+emit pop(a)
+emit pop(a)
+::

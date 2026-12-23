@@ -1,0 +1,8 @@
+::
+fun foo(x, y, z?, t?) {
+  add(x, y)
+}
+macro bar() {
+  1
+}
+::

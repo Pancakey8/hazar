@@ -238,6 +238,191 @@ Result quiet_function(VM& vm, std::span<Value> args, std::vector<Value>& emissio
   return Result::normal();
 }
 
+Result array_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  Array* array = vm.heap.allocate_array(args.size());
+  std::span<Value> slots = array->slots();
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    slots[i] = args[i];
+  }
+  array->length = args.size();
+  emissions.push_back(Value::from_array(array, location));
+  return Result::normal();
+}
+
+bool array_argument(const Value& value) { return value.is_array() && value.array != nullptr; }
+
+Result at_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                   SourceLocation location) {
+  if (!array_argument(args[0])) {
+    return emit_error(vm, emissions, "at expects an array", location);
+  }
+  if (!args[1].is_int()) {
+    return emit_error(vm, emissions, "at expects an integer index", location);
+  }
+  Array* array = args[0].array;
+  std::int64_t index = args[1].integer;
+  if (index < 0) {
+    const std::uint64_t distance = static_cast<std::uint64_t>(-(index + 1)) + 1;
+    if (distance > array->length) {
+      emissions.push_back(Value::nil(location));
+      emit_warning(vm, emissions, "array index out of bounds", location);
+      return Result::normal();
+    }
+    index = static_cast<std::int64_t>(array->length - distance);
+  }
+  if (static_cast<std::uint64_t>(index) >= array->length) {
+    emissions.push_back(Value::nil(location));
+    emit_warning(vm, emissions, "array index out of bounds", location);
+    return Result::normal();
+  }
+  emissions.push_back(array->elements()[static_cast<std::size_t>(index)]);
+  return Result::normal();
+}
+
+Result push_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                     SourceLocation location) {
+  if (!array_argument(args[0])) {
+    return emit_error(vm, emissions, "push expects an array", location);
+  }
+  Array* array = args[0].array;
+  vm.heap.array_reserve(*array, array->length + 1);
+  array->slots()[array->length] = args[1];
+  ++array->length;
+  emissions.push_back(args[0]);
+  return Result::normal();
+}
+
+Result pop_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                    SourceLocation location) {
+  if (!array_argument(args[0])) {
+    return emit_error(vm, emissions, "pop expects an array", location);
+  }
+  Array* array = args[0].array;
+  if (array->length == 0) {
+    emissions.push_back(Value::nil(location));
+    emit_warning(vm, emissions, "pop from empty array", location);
+    return Result::normal();
+  }
+  --array->length;
+  Value value = array->slots()[array->length];
+  array->slots()[array->length] = Value::nil();
+  emissions.push_back(value);
+  return Result::normal();
+}
+
+bool read_symbol_array(VM& vm, const Value& value, std::vector<SymbolId>& out) {
+  if (value.is_array() && value.array != nullptr) {
+    for (const Value& element : value.array->elements()) {
+      if (!element.is_symbol()) {
+        return false;
+      }
+      out.push_back(element.symbol);
+    }
+    return true;
+  }
+  if (value.is_object() && value.object != nullptr && vm.array_symbol &&
+      value.object->ctor_symbol == *vm.array_symbol) {
+    for (const Value& field : value.object->fields()) {
+      if (!field.is_symbol()) {
+        return false;
+      }
+      out.push_back(field.symbol);
+    }
+    return true;
+  }
+  return false;
+}
+
+bool has_duplicate(std::span<const SymbolId> symbols) {
+  for (std::size_t i = 0; i < symbols.size(); ++i) {
+    for (std::size_t j = i + 1; j < symbols.size(); ++j) {
+      if (symbols[i] == symbols[j]) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+Result define_function_macro(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                             SourceLocation location, bool is_macro) {
+  const std::string_view kind = is_macro ? "defmacro" : "defun";
+  if (args.size() != 4) {
+    std::string message(kind);
+    message.append(" expects four arguments");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (!args[0].is_symbol()) {
+    std::string message(kind);
+    message.append(" expects a symbol name");
+    return emit_error(vm, emissions, message, location);
+  }
+  const SymbolId name = args[0].symbol;
+  if (vm.is_special_operator(name)) {
+    std::string message = "cannot define over special operator: ";
+    message.append(vm.symbol_name(name));
+    return emit_error(vm, emissions, message, location);
+  }
+  if (vm.functions.contains(name)) {
+    std::string message = "function already defined: ";
+    message.append(vm.symbol_name(name));
+    return emit_error(vm, emissions, message, location);
+  }
+  if (vm.ctors.contains(name)) {
+    std::string message = "constructor already defined: ";
+    message.append(vm.symbol_name(name));
+    return emit_error(vm, emissions, message, location);
+  }
+  if (vm.call_stack.size() > 1) {
+    std::string message = "function cannot be defined inside a function: ";
+    message.append(vm.symbol_name(name));
+    return emit_error(vm, emissions, message, location);
+  }
+  std::vector<SymbolId> required;
+  std::vector<SymbolId> optional;
+  if (!read_symbol_array(vm, args[1], required)) {
+    std::string message(kind);
+    message.append(" expects an array of required arguments");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (!read_symbol_array(vm, args[2], optional)) {
+    std::string message(kind);
+    message.append(" expects an array of optional arguments");
+    return emit_error(vm, emissions, message, location);
+  }
+  std::vector<SymbolId> parameters = required;
+  parameters.insert(parameters.end(), optional.begin(), optional.end());
+  if (has_duplicate(parameters)) {
+    std::string message(kind);
+    message.append(" has duplicate arguments");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (!args[3].is_object() || args[3].object == nullptr || !vm.block_symbol ||
+      args[3].object->ctor_symbol != *vm.block_symbol) {
+    std::string message(kind);
+    message.append(" expects a block body");
+    return emit_error(vm, emissions, message, location);
+  }
+  const Value closure = eval::touch_block(vm, args[3], parameters);
+  if (!closure.is_closure() || closure.closure == nullptr) {
+    std::string message(kind);
+    message.append(" could not form a closure");
+    return emit_error(vm, emissions, message, location);
+  }
+  Function function;
+  function.lower = static_cast<std::uint32_t>(required.size());
+  function.upper = static_cast<std::uint32_t>(parameters.size());
+  function.is_macro = is_macro;
+  function.implementation = UserFunction{closure.closure, parameters};
+  if (!vm.define_function(vm.symbol_name(name), std::move(function), false)) {
+    std::string message = "cannot define function: ";
+    message.append(vm.symbol_name(name));
+    return emit_error(vm, emissions, message, location);
+  }
+  return Result::normal();
+}
+
 Function make_constructor_wrap(SymbolId ctor_symbol) {
   return make_function(1, VARIADIC,
                        [ctor_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
@@ -313,6 +498,10 @@ void register_functions(VM& vm) {
                     }));
   (void)vm.define_function("do", make_function(1, VARIADIC, do_function, true));
   (void)vm.define_function("quiet", make_function(1, 1, quiet_function, true));
+  (void)vm.define_function("array", make_function(0, VARIADIC, array_function));
+  (void)vm.define_function("at", make_function(2, 2, at_function));
+  (void)vm.define_function("push", make_function(2, 2, push_function));
+  (void)vm.define_function("pop", make_function(1, 1, pop_function));
   vm.let_symbol = vm.intern("let");
   vm.block_symbol = vm.intern("block");
   vm.rawblock_symbol = vm.intern("rawblock");
@@ -320,6 +509,25 @@ void register_functions(VM& vm) {
   vm.throw_symbol = vm.intern("throw");
   vm.exit_symbol = vm.intern("exit");
   vm.label_symbol = vm.intern("label");
+  vm.array_symbol = vm.intern("array");
+  vm.defun_symbol = vm.intern("defun");
+  vm.defmacro_symbol = vm.intern("defmacro");
+  (void)vm.define_function("defun",
+                           make_function(
+                               4, 4,
+                               [](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                  SourceLocation location) -> Result {
+                                 return define_function_macro(vm, args, emissions, location, false);
+                               },
+                               true));
+  (void)vm.define_function("defmacro",
+                           make_function(
+                               4, 4,
+                               [](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                  SourceLocation location) -> Result {
+                                 return define_function_macro(vm, args, emissions, location, true);
+                               },
+                               true));
 }
 
 void register_escapes(VM& vm) {

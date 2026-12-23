@@ -111,6 +111,23 @@ void test_span_root() {
   check(heap.live_allocations() == 0, "vector root release swept");
 }
 
+void test_array_gc() {
+  hazar::Heap heap;
+  heap.set_gc_threshold(static_cast<std::size_t>(-1));
+  hazar::GCRoot root(heap);
+  hazar::Array* array = heap.allocate_array(0);
+  root.set(hazar::Value::from_array(array));
+  heap.array_reserve(*array, 4);
+  array->slots()[0] = hazar::Value::from_string(heap.allocate_string("kept"));
+  array->length = 1;
+  heap.collect();
+  check(heap.live_allocations() >= 3, "array elements kept");
+  check(array->elements()[0].is_string(), "array element readable");
+  root.set(hazar::Value::nil());
+  heap.collect();
+  check(heap.live_allocations() == 0, "array swept");
+}
+
 void test_stress_eval(const std::filesystem::path& cases_dir) {
   if (!std::filesystem::exists(cases_dir)) {
     check(false, "eval cases directory exists");
@@ -199,6 +216,7 @@ int main(int argc, char** argv) {
   test_cycle_and_fields();
   test_automatic_collection();
   test_span_root();
+  test_array_gc();
   const std::filesystem::path eval_dir =
       argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::path("test/eval_cases");
   const std::filesystem::path reader_dir =

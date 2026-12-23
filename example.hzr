@@ -1,5 +1,28 @@
 ::
-let x = call {
-  x
+fun foo(x) {
+  bar: {
+    call(x)
+  }
+  emit "End of foo"
 }
+::
+
+First case:
+::
+bar: @{
+  emit foo {
+    exit bar
+  }
+}
+emit "End of block"
+::
+
+Second case:
+::
+bar: @{
+  emit foo {
+    exit @bar
+  }
+}
+emit "End of block"
 ::

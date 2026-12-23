@@ -79,7 +79,9 @@ void adjust_arity(VM& vm, const Function& callee, std::vector<Value>& args,
 struct TouchScan {
   VM& vm;
   std::vector<std::vector<SymbolId>> scopes;
+  std::vector<std::vector<SymbolId>> work_scopes;
   std::vector<SymbolId> captures;
+  std::vector<WorkCapture> works;
   std::size_t frame_index = 0;
 
   explicit TouchScan(VM& vm)
@@ -100,7 +102,62 @@ struct TouchScan {
     }
   }
 
-  void scan(const Value& value, std::size_t depth) {
+  bool has_work(SymbolId symbol) const {
+    for (const WorkCapture& capture : works) {
+      if (capture.symbol == symbol) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool local_label(SymbolId symbol) const {
+    for (auto it = work_scopes.rbegin(); it != work_scopes.rend(); ++it) {
+      if (contains(*it, symbol)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void record_work(WorkCapture capture) {
+    if (!has_work(capture.symbol)) {
+      works.push_back(capture);
+    }
+  }
+
+  void note_work(SymbolId symbol) {
+    if (has_work(symbol)) {
+      return;
+    }
+    if (local_label(symbol)) {
+      record_work(WorkCapture{symbol, 0, WorkCaptureKind::LOCAL});
+      return;
+    }
+    if (const auto inherited = vm.find_work_capture(symbol)) {
+      if (inherited->capture.kind == WorkCaptureKind::OUTER) {
+        record_work(inherited->capture);
+        return;
+      }
+      if (inherited->capture.kind == WorkCaptureKind::LOCAL) {
+        if (const auto work = vm.find_work_newer_than(symbol, inherited->frame_work_id)) {
+          record_work(WorkCapture{symbol, work->generation, WorkCaptureKind::OUTER});
+        } else {
+          record_work(WorkCapture{symbol, 0, WorkCaptureKind::UNRESOLVED});
+        }
+        return;
+      }
+      record_work(WorkCapture{symbol, 0, WorkCaptureKind::UNRESOLVED});
+      return;
+    }
+    if (const auto work = vm.find_work(symbol)) {
+      record_work(WorkCapture{symbol, work->generation, WorkCaptureKind::OUTER});
+      return;
+    }
+    record_work(WorkCapture{symbol, 0, WorkCaptureKind::UNRESOLVED});
+  }
+
+  void scan(const Value& value, std::size_t depth, bool capture_work) {
     if (value.is_symbol()) {
       note_reference(value.symbol, depth);
       return;
@@ -111,7 +168,7 @@ struct TouchScan {
     const SymbolId symbol = value.object->ctor_symbol;
     const std::span<Value> fields = value.object->fields();
     if (vm.let_symbol && symbol == *vm.let_symbol && fields.size() == 2) {
-      scan(fields[1], depth);
+      scan(fields[1], depth, capture_work);
       if (fields[0].is_symbol()) {
         scopes[depth].push_back(fields[0].symbol);
       }
@@ -120,13 +177,40 @@ struct TouchScan {
     if (vm.block_symbol && symbol == *vm.block_symbol) {
       scopes.emplace_back();
       for (const Value& field : fields) {
-        scan(field, depth + 1);
+        scan(field, depth + 1, capture_work);
       }
       scopes.pop_back();
       return;
     }
+    if (vm.rawblock_symbol && symbol == *vm.rawblock_symbol) {
+      for (const Value& field : fields) {
+        scan(field, depth, false);
+      }
+      return;
+    }
+    if (vm.label_symbol && symbol == *vm.label_symbol) {
+      if (!fields.empty() && fields[0].is_symbol()) {
+        work_scopes.emplace_back();
+        work_scopes.back().push_back(fields[0].symbol);
+        for (std::size_t i = 1; i < fields.size(); ++i) {
+          scan(fields[i], depth, capture_work);
+        }
+        work_scopes.pop_back();
+        return;
+      }
+    }
+    if ((vm.defun_symbol && symbol == *vm.defun_symbol) ||
+        (vm.defmacro_symbol && symbol == *vm.defmacro_symbol)) {
+      return;
+    }
+    if (vm.exit_symbol && symbol == *vm.exit_symbol) {
+      if (capture_work && fields.size() == 1 && fields[0].is_symbol()) {
+        note_work(fields[0].symbol);
+      }
+      return;
+    }
     for (const Value& field : fields) {
-      scan(field, depth);
+      scan(field, depth, capture_work);
     }
   }
 
@@ -143,17 +227,22 @@ struct TouchScan {
     return vm.capture_closed(symbol, Value::nil(), false);
   }
 
-  Value touch(const Value& block) {
-    scopes.emplace_back();
+  Value touch(const Value& block, std::span<const SymbolId> locals) {
+    scopes.emplace_back(locals.begin(), locals.end());
     for (const Value& field : block.object->fields()) {
-      scan(field, 0);
+      scan(field, 0, true);
     }
     scopes.pop_back();
-    Closure* closure = vm.heap.allocate_closure(static_cast<std::uint32_t>(captures.size()),
-                                                block.object->fields());
+    Closure* closure =
+        vm.heap.allocate_closure(static_cast<std::uint32_t>(captures.size()),
+                                 static_cast<std::uint32_t>(works.size()), block.object->fields());
     std::span<Upvalue*> slots = closure->captures();
     for (std::size_t i = 0; i < captures.size(); ++i) {
       slots[i] = resolve(captures[i]);
+    }
+    std::span<WorkCapture> work_slots = closure->works();
+    for (std::size_t i = 0; i < works.size(); ++i) {
+      work_slots[i] = works[i];
     }
     return Value::from_closure(closure, block.source);
   }
@@ -202,7 +291,7 @@ Evaluation evaluate_let(VM& vm, const Value& node) {
 Evaluation evaluate_block(VM& vm, const Value& node) {
   TouchScan scan(vm);
   Evaluation result;
-  result.values.push_back(scan.touch(node));
+  result.values.push_back(scan.touch(node, {}));
   return result;
 }
 
@@ -283,47 +372,77 @@ Evaluation evaluate_throw(VM& vm, const Value& node) {
   return result;
 }
 
-std::uint64_t find_work(VM& vm, SymbolId symbol) {
-  for (auto it = vm.work_stack.rbegin(); it != vm.work_stack.rend(); ++it) {
-    if (it->symbol && *it->symbol == symbol) {
-      return it->id;
-    }
-  }
-  return NO_WORK;
-}
-
 Evaluation evaluate_exit(VM& vm, const Value& node) {
   const std::span<Value> fields = node.object->fields();
-  if (fields.size() > 1) {
+  if (fields.size() > 2) {
     return make_error(vm, "exit expects at most one argument", node.source);
   }
+  std::string unknown;
   std::uint64_t target = NO_WORK;
+  std::vector<Value> diagnostics;
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
   if (fields.empty()) {
     target = vm.call_stack.empty() ? NO_WORK : vm.call_stack.back().work_id;
-  } else if (fields[0].is_symbol()) {
-    target = find_work(vm, fields[0].symbol);
-    if (target == NO_WORK) {
-      std::string message = "unknown label: ";
-      message.append(vm.symbol_name(fields[0].symbol));
-      return make_error(vm, message, node.source);
-    }
   } else {
-    Evaluation operand = evaluate_node(vm, fields[0]);
-    if (!operand.status.is_normal()) {
-      return operand;
-    }
-    if (operand.values.empty() || !operand.values.back().is_symbol()) {
+    if (!fields[0].is_symbol()) {
       return make_error(vm, "exit expects a label symbol", node.source);
     }
-    target = find_work(vm, operand.values.back().symbol);
-    if (target == NO_WORK) {
-      std::string message = "unknown label: ";
-      message.append(vm.symbol_name(operand.values.back().symbol));
-      return make_error(vm, message, node.source);
+    if (fields.size() == 2 && !fields[1].is_bool()) {
+      return make_error(vm, "exit expects an optional dynamic flag", node.source);
+    }
+    const SymbolId name = fields[0].symbol;
+    const bool dynamic = fields.size() == 2 && fields[1].boolean;
+    if (dynamic) {
+      const auto work = vm.find_work(name);
+      if (!work) {
+        unknown = "unknown label: ";
+        unknown.append(vm.symbol_name(name));
+        return make_error(vm, unknown, node.source);
+      }
+      target = work->id;
+    } else {
+      const auto capture = vm.find_work_capture(name);
+      if (!capture) {
+        const auto work = vm.find_work(name);
+        if (!work) {
+          unknown = "unknown label: ";
+          unknown.append(vm.symbol_name(name));
+          return make_error(vm, unknown, node.source);
+        }
+        target = work->id;
+      } else if (capture->capture.kind == WorkCaptureKind::UNRESOLVED) {
+        const auto work = vm.find_work(name);
+        if (!work) {
+          unknown = "unknown label: ";
+          unknown.append(vm.symbol_name(name));
+          return make_error(vm, unknown, node.source);
+        }
+        target = work->id;
+        std::string message = "unresolved exit capture: ";
+        message.append(vm.symbol_name(name));
+        diagnostics.push_back(make_diagnostic(vm, vm.warn_symbol, message, node.source));
+      } else if (capture->capture.kind == WorkCaptureKind::LOCAL) {
+        const auto work = vm.find_work_newer_than(name, capture->frame_work_id);
+        if (!work) {
+          std::string message = "exit references stale work: ";
+          message.append(vm.symbol_name(name));
+          return make_error(vm, message, node.source);
+        }
+        target = work->id;
+      } else {
+        const auto work = vm.find_work_generation(name, capture->capture.generation);
+        if (!work) {
+          std::string message = "exit references stale work: ";
+          message.append(vm.symbol_name(name));
+          return make_error(vm, message, node.source);
+        }
+        target = work->id;
+      }
     }
   }
   Evaluation result;
   result.status = Result::exit(target);
+  result.diagnostics = std::move(diagnostics);
   return result;
 }
 
@@ -527,6 +646,14 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
 
 }
 
+Value touch_block(VM& vm, const Value& block, std::span<const SymbolId> locals) {
+  if (!block.is_object() || block.object == nullptr) {
+    return Value::nil(block.source);
+  }
+  TouchScan scan(vm);
+  return scan.touch(block, locals);
+}
+
 bool is_diagnostic(const VM& vm, const Value& value) {
   return is_ctor(value, vm.warn_symbol) || is_ctor(value, vm.error_symbol);
 }
@@ -554,18 +681,22 @@ Result evaluate_value(VM& vm, const Value& value, std::vector<Value>& emissions)
   return result.status;
 }
 
-Result invoke_closure(VM& vm, Closure* closure, std::vector<Value>& emissions,
-                      SourceLocation location, SymbolId work_symbol) {
-  (void)location;
+Result invoke_closure_text(VM& vm, Closure* closure, std::vector<Value>& emissions,
+                           std::optional<SymbolId> work_symbol,
+                           std::span<const SymbolId> parameters, std::span<Value> args) {
   GCRoot emissions_root(vm.heap, &emissions);
   GCRoot closure_root(vm.heap, &closure->header);
   EmissionScope emission_scope(vm, emissions);
   vm.push_frame(work_symbol, closure->capture_count);
+  vm.call_stack.back().closure = closure;
   const std::uint64_t work_id = vm.call_stack.back().work_id;
   for (Upvalue* upvalue : closure->captures()) {
     if (upvalue->resolved) {
       vm.push_binding(upvalue->symbol, upvalue->value());
     }
+  }
+  for (std::size_t i = 0; i < parameters.size(); ++i) {
+    vm.push_binding(parameters[i], i < args.size() ? args[i] : Value::nil());
   }
   std::vector<Value> last_values;
   std::vector<Value> diagnostics;
@@ -601,6 +732,24 @@ Result invoke_closure(VM& vm, Closure* closure, std::vector<Value>& emissions,
   emissions.insert(emissions.end(), last_values.begin(), last_values.end());
   emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
   return Result::normal();
+}
+
+Result invoke_closure(VM& vm, Closure* closure, std::vector<Value>& emissions,
+                      SourceLocation location, SymbolId work_symbol) {
+  (void)location;
+  return invoke_closure_text(vm, closure, emissions, work_symbol, {}, {});
+}
+
+Result invoke_user_function(VM& vm, const UserFunction& function, std::span<Value> args,
+                            std::vector<Value>& emissions, SourceLocation call_site,
+                            std::optional<SymbolId> name) {
+  (void)call_site;
+  if (function.body == nullptr) {
+    Evaluation error = make_error(vm, "user function has no body", call_site);
+    emissions.push_back(error.error);
+    return error.status;
+  }
+  return invoke_closure_text(vm, function.body, emissions, name, function.parameters, args);
 }
 
 Result evaluate(VM& vm, std::span<const Value> ast, std::vector<Value>& emissions) {

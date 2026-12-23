@@ -81,6 +81,14 @@ Value Value::from_closure(Closure* input, SourceLocation location) {
   return value;
 }
 
+Value Value::from_array(Array* input, SourceLocation location) {
+  Value value;
+  value.type = ValueType::ARRAY;
+  value.array = input;
+  value.source = location;
+  return value;
+}
+
 bool Value::is_nil() const { return type == ValueType::NIL; }
 bool Value::is_bool() const { return type == ValueType::BOOL; }
 bool Value::is_int() const { return type == ValueType::INT; }
@@ -89,6 +97,7 @@ bool Value::is_string() const { return type == ValueType::STRING; }
 bool Value::is_object() const { return type == ValueType::OBJECT; }
 bool Value::is_symbol() const { return type == ValueType::SYMBOL; }
 bool Value::is_closure() const { return type == ValueType::CLOSURE; }
+bool Value::is_array() const { return type == ValueType::ARRAY; }
 
 String* String::create(std::string_view value) {
   void* storage = ::operator new(sizeof(String) + value.size());
@@ -134,6 +143,27 @@ void* Buffer::data() { return this + 1; }
 
 const void* Buffer::data() const { return this + 1; }
 
+std::span<Value> Array::elements() {
+  if (values == nullptr) {
+    return {};
+  }
+  return std::span<Value>(static_cast<Value*>(values->data()), length);
+}
+
+std::span<const Value> Array::elements() const {
+  if (values == nullptr) {
+    return {};
+  }
+  return std::span<const Value>(static_cast<const Value*>(values->data()), length);
+}
+
+std::span<Value> Array::slots() {
+  if (values == nullptr) {
+    return {};
+  }
+  return std::span<Value>(static_cast<Value*>(values->data()), capacity);
+}
+
 bool Upvalue::is_open() const { return location != &closed; }
 
 Value& Upvalue::value() { return *location; }
@@ -165,6 +195,22 @@ std::span<Upvalue*> Closure::captures() {
 std::span<Upvalue* const> Closure::captures() const {
   const auto* base = static_cast<Upvalue* const*>(upvalues->data());
   return std::span<Upvalue* const>(base, static_cast<std::size_t>(capture_count));
+}
+
+std::span<WorkCapture> Closure::works() {
+  if (work_captures == nullptr) {
+    return {};
+  }
+  auto* base = static_cast<WorkCapture*>(work_captures->data());
+  return std::span<WorkCapture>(base, static_cast<std::size_t>(work_capture_count));
+}
+
+std::span<const WorkCapture> Closure::works() const {
+  if (work_captures == nullptr) {
+    return {};
+  }
+  const auto* base = static_cast<const WorkCapture*>(work_captures->data());
+  return std::span<const WorkCapture>(base, static_cast<std::size_t>(work_capture_count));
 }
 
 Heap::~Heap() {
@@ -228,6 +274,11 @@ void Heap::mark_value(const Value& value) {
       mark_header(&value.closure->header);
     }
     break;
+  case ValueType::ARRAY:
+    if (value.array != nullptr) {
+      mark_header(&value.array->header);
+    }
+    break;
   default:
     break;
   }
@@ -260,8 +311,21 @@ void Heap::mark_header(GCHeader* header_to_mark) {
         }
       }
     }
+    if (closure->work_captures != nullptr) {
+      mark_header(&closure->work_captures->header);
+    }
     for (const Value& text_value : closure->text()) {
       mark_value(text_value);
+    }
+    break;
+  }
+  case GcType::ARRAY: {
+    auto* array = reinterpret_cast<Array*>(header_to_mark);
+    if (array->values != nullptr) {
+      mark_header(&array->values->header);
+    }
+    for (const Value& element : array->elements()) {
+      mark_value(element);
     }
     break;
   }
@@ -335,19 +399,69 @@ Buffer* Heap::allocate_buffer(std::size_t size) {
   return result;
 }
 
-Closure* Heap::allocate_closure(std::uint32_t capture_count, std::span<const Value> text) {
+Closure* Heap::allocate_closure(std::uint32_t capture_count, std::uint32_t work_capture_count,
+                                std::span<const Value> text) {
   maybe_collect();
   void* storage =
       ::operator new(sizeof(Closure) + sizeof(Value) * static_cast<std::size_t>(text.size()));
-  auto* result = new (storage) Closure{GCHeader{false, GcType::CLOSURE, nullptr}, capture_count,
-                                       nullptr, static_cast<std::uint32_t>(text.size())};
+  auto* result = new (storage) Closure{GCHeader{false, GcType::CLOSURE, nullptr},
+                                       capture_count,
+                                       nullptr,
+                                       work_capture_count,
+                                       nullptr,
+                                       static_cast<std::uint32_t>(text.size())};
   for (std::size_t i = 0; i < text.size(); ++i) {
     std::construct_at(&result->text()[i], text[i]);
   }
   register_header(&result->header);
   GCRoot root(*this, &result->header);
   result->upvalues = allocate_buffer(sizeof(Upvalue*) * static_cast<std::size_t>(capture_count));
+  for (Upvalue*& slot : result->captures()) {
+    slot = nullptr;
+  }
+  result->work_captures =
+      allocate_buffer(sizeof(WorkCapture) * static_cast<std::size_t>(work_capture_count));
+  auto* works = static_cast<WorkCapture*>(result->work_captures->data());
+  for (std::size_t i = 0; i < work_capture_count; ++i) {
+    std::construct_at(&works[i], WorkCapture{});
+  }
   return result;
+}
+
+Array* Heap::allocate_array(std::size_t capacity) {
+  maybe_collect();
+  Buffer* values = nullptr;
+  if (capacity > 0) {
+    values = allocate_buffer(sizeof(Value) * capacity);
+  }
+  void* storage = ::operator new(sizeof(Array));
+  auto* result = new (storage) Array{GCHeader{false, GcType::ARRAY, nullptr}, 0, capacity, values};
+  register_header(&result->header);
+  if (values != nullptr) {
+    auto* elements = static_cast<Value*>(values->data());
+    for (std::size_t i = 0; i < capacity; ++i) {
+      std::construct_at(&elements[i], Value::nil());
+    }
+  }
+  return result;
+}
+
+void Heap::array_reserve(Array& array, std::size_t minimum_capacity) {
+  if (array.capacity >= minimum_capacity) {
+    return;
+  }
+  std::size_t capacity = array.capacity == 0 ? 4 : array.capacity;
+  while (capacity < minimum_capacity) {
+    capacity *= 2;
+  }
+  GCRoot root(*this, &array.header);
+  Buffer* values = allocate_buffer(sizeof(Value) * capacity);
+  auto* elements = static_cast<Value*>(values->data());
+  for (std::size_t i = 0; i < capacity; ++i) {
+    std::construct_at(&elements[i], i < array.length ? array.elements()[i] : Value::nil());
+  }
+  array.values = values;
+  array.capacity = capacity;
 }
 
 std::size_t Heap::live_allocations() const { return live_count; }
@@ -628,6 +742,20 @@ void write_value(const Value& value, std::span<const std::string> symbol_names, 
     break;
   case ValueType::CLOSURE:
     out << "\\closure(" << (value.closure == nullptr ? 0 : value.closure->capture_count) << ')';
+    break;
+  case ValueType::ARRAY:
+    out << "\\array(";
+    if (value.array != nullptr) {
+      bool first = true;
+      for (const Value& element : value.array->elements()) {
+        if (!first) {
+          out << ", ";
+        }
+        first = false;
+        write_value(element, symbol_names, out, show_locations, source);
+      }
+    }
+    out.put(')');
     break;
   case ValueType::OBJECT:
     if (value.object == nullptr) {

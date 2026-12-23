@@ -1,0 +1,6 @@
+::
+fun outer() {
+  defun(inner, array(), array(), block())
+}
+outer()
+::

@@ -1,0 +1,6 @@
+::
+fun foo(x, y) {
+  add(x, y)
+}
+foo(2, 3)
+::

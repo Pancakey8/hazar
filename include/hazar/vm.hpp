@@ -27,11 +27,18 @@ struct CallFrame {
   std::size_t binding_top = 0;
   std::size_t capture_count = 0;
   std::uint64_t work_id = NO_WORK;
+  Closure* closure = nullptr;
 };
 
 struct Work {
   std::uint64_t id = NO_WORK;
+  std::uint64_t generation = 0;
   std::optional<SymbolId> symbol;
+};
+
+struct ResolvedWorkCapture {
+  WorkCapture capture;
+  std::uint64_t frame_work_id = NO_WORK;
 };
 
 struct VM {
@@ -40,6 +47,7 @@ struct VM {
   std::vector<CallFrame> call_stack;
   std::vector<Work> work_stack;
   std::uint64_t next_work_id = 1;
+  std::uint64_t next_work_generation = 1;
   std::vector<Value>* emission_sink = nullptr;
   Upvalue* open_upvalues = nullptr;
   std::deque<Upvalue> upvalue_pool;
@@ -60,6 +68,9 @@ struct VM {
   std::optional<SymbolId> throw_symbol;
   std::optional<SymbolId> exit_symbol;
   std::optional<SymbolId> label_symbol;
+  std::optional<SymbolId> array_symbol;
+  std::optional<SymbolId> defun_symbol;
+  std::optional<SymbolId> defmacro_symbol;
 
   explicit VM(std::string source);
 
@@ -68,9 +79,10 @@ struct VM {
   const std::vector<std::string>& symbols() const;
   Value make_object(SymbolId symbol, std::span<const Value> fields, SourceLocation location = {});
 
-  bool define_function(std::string_view name, Function function);
+  bool define_function(std::string_view name, Function function, bool redefine = true);
   std::optional<SymbolId> define_ctor(std::string_view name);
   std::optional<SymbolId> ctor_symbol(std::string_view name) const;
+  bool is_special_operator(SymbolId symbol) const;
 
   void mark_roots(Heap& target) const;
   std::size_t frame_start() const;
@@ -78,6 +90,10 @@ struct VM {
   void pop_top_work();
   void push_frame(std::optional<SymbolId> work_symbol, std::size_t capture_count = 0);
   void pop_frame();
+  std::optional<Work> find_work(SymbolId symbol) const;
+  std::optional<Work> find_work_newer_than(SymbolId symbol, std::uint64_t work_id) const;
+  std::optional<Work> find_work_generation(SymbolId symbol, std::uint64_t generation) const;
+  std::optional<ResolvedWorkCapture> find_work_capture(SymbolId symbol) const;
   void push_binding(SymbolId symbol, Value value);
   bool declare_binding(SymbolId symbol, Value value);
   std::optional<Value> lookup_binding(SymbolId symbol) const;

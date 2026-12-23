@@ -43,13 +43,30 @@ Value VM::make_object(SymbolId symbol, std::span<const Value> fields, SourceLoca
   return Value::from_object(object, location);
 }
 
-bool VM::define_function(std::string_view name, Function function) {
+bool VM::define_function(std::string_view name, Function function, bool redefine) {
   const SymbolId symbol = intern(name);
   if (ctors.contains(symbol)) {
     return false;
   }
+  if (!redefine && functions.contains(symbol)) {
+    return false;
+  }
+  function.name = symbol;
   functions.insert_or_assign(symbol, std::move(function));
   return true;
+}
+
+bool VM::is_special_operator(SymbolId symbol) const {
+  const std::initializer_list<std::optional<SymbolId>> specials = {
+      let_symbol,  block_symbol, rawblock_symbol, emit_symbol,  throw_symbol,
+      exit_symbol, label_symbol, array_symbol,    defun_symbol, defmacro_symbol,
+  };
+  for (const std::optional<SymbolId>& special : specials) {
+    if (special && *special == symbol) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::optional<SymbolId> VM::define_ctor(std::string_view name) {
@@ -84,6 +101,17 @@ void VM::mark_roots(Heap& target) const {
       target.mark_value(*upvalue->location);
     }
   }
+  for (const CallFrame& frame : call_stack) {
+    if (frame.closure != nullptr) {
+      target.mark_header(&frame.closure->header);
+    }
+  }
+  for (const auto& entry : functions) {
+    const auto* user = std::get_if<UserFunction>(&entry.second.implementation);
+    if (user != nullptr && user->body != nullptr) {
+      target.mark_header(&user->body->header);
+    }
+  }
 }
 
 std::size_t VM::frame_start() const {
@@ -95,7 +123,8 @@ std::size_t VM::frame_start() const {
 
 std::uint64_t VM::push_work(std::optional<SymbolId> symbol) {
   const std::uint64_t id = next_work_id++;
-  work_stack.push_back(Work{id, symbol});
+  const std::uint64_t generation = next_work_generation++;
+  work_stack.push_back(Work{id, generation, symbol});
   return id;
 }
 
@@ -115,7 +144,7 @@ void VM::pop_top_work() {
 
 void VM::push_frame(std::optional<SymbolId> work_symbol, std::size_t capture_count) {
   const std::uint64_t id = push_work(work_symbol);
-  call_stack.push_back(CallFrame{bindings.size(), capture_count, id});
+  call_stack.push_back(CallFrame{bindings.size(), capture_count, id, nullptr});
 }
 
 void VM::pop_frame() {
@@ -133,6 +162,50 @@ void VM::pop_frame() {
   if (!work_stack.empty() && work_stack.back().id == id) {
     work_stack.pop_back();
   }
+}
+
+std::optional<Work> VM::find_work(SymbolId symbol) const {
+  for (auto it = work_stack.rbegin(); it != work_stack.rend(); ++it) {
+    if (it->symbol && *it->symbol == symbol) {
+      return *it;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<Work> VM::find_work_newer_than(SymbolId symbol, std::uint64_t work_id) const {
+  for (auto it = work_stack.rbegin(); it != work_stack.rend(); ++it) {
+    if (it->id <= work_id) {
+      break;
+    }
+    if (it->symbol && *it->symbol == symbol) {
+      return *it;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<Work> VM::find_work_generation(SymbolId symbol, std::uint64_t generation) const {
+  for (auto it = work_stack.rbegin(); it != work_stack.rend(); ++it) {
+    if (it->symbol && *it->symbol == symbol && it->generation == generation) {
+      return *it;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<ResolvedWorkCapture> VM::find_work_capture(SymbolId symbol) const {
+  for (auto frame = call_stack.rbegin(); frame != call_stack.rend(); ++frame) {
+    if (frame->closure == nullptr) {
+      continue;
+    }
+    for (const WorkCapture& capture : frame->closure->works()) {
+      if (capture.symbol == symbol) {
+        return ResolvedWorkCapture{capture, frame->work_id};
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 void VM::push_binding(SymbolId symbol, Value value) { bindings.push_back(Binding{symbol, value}); }

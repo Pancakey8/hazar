@@ -1,0 +1,14 @@
+::
+fun identity(x) {
+  x
+}
+old: @{
+  let h = identity { exit @old }
+  exit old
+}
+old: @{
+  call(h)
+  emit 9
+}
+emit 10
+::

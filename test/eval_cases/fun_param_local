@@ -1,0 +1,6 @@
+::
+fun foo(x) {
+  let x = 1
+}
+foo(2)
+::

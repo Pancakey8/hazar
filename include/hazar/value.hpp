@@ -18,6 +18,7 @@ enum class GcType : std::uint8_t {
   OBJECT,
   BUFFER,
   CLOSURE,
+  ARRAY,
 };
 
 struct GCHeader {
@@ -35,6 +36,7 @@ enum class ValueType : std::uint8_t {
   OBJECT,
   SYMBOL,
   CLOSURE,
+  ARRAY,
 };
 
 struct SourceLocation {
@@ -46,6 +48,7 @@ struct SourceLocation {
 struct String;
 struct Object;
 struct Closure;
+struct Array;
 
 struct Value {
   ValueType type;
@@ -57,6 +60,7 @@ struct Value {
     Object* object;
     SymbolId symbol;
     Closure* closure;
+    Array* array;
   };
   SourceLocation source;
 
@@ -68,6 +72,7 @@ struct Value {
   static Value from_object(Object* value, SourceLocation location = {});
   static Value from_symbol(SymbolId value, SourceLocation location = {});
   static Value from_closure(Closure* value, SourceLocation location = {});
+  static Value from_array(Array* value, SourceLocation location = {});
 
   bool is_nil() const;
   bool is_bool() const;
@@ -77,6 +82,7 @@ struct Value {
   bool is_object() const;
   bool is_symbol() const;
   bool is_closure() const;
+  bool is_array() const;
 };
 
 static_assert(sizeof(Value) == 24);
@@ -111,6 +117,29 @@ struct Buffer {
   const void* data() const;
 };
 
+struct Array {
+  GCHeader header;
+  std::size_t length;
+  std::size_t capacity;
+  Buffer* values;
+
+  std::span<Value> elements();
+  std::span<const Value> elements() const;
+  std::span<Value> slots();
+};
+
+enum class WorkCaptureKind : std::uint8_t {
+  OUTER,
+  LOCAL,
+  UNRESOLVED,
+};
+
+struct WorkCapture {
+  SymbolId symbol = 0;
+  std::uint64_t generation = 0;
+  WorkCaptureKind kind = WorkCaptureKind::UNRESOLVED;
+};
+
 struct Binding {
   SymbolId symbol;
   Value value;
@@ -133,12 +162,16 @@ struct Closure {
   GCHeader header;
   std::uint32_t capture_count;
   Buffer* upvalues;
+  std::uint32_t work_capture_count;
+  Buffer* work_captures;
   std::uint32_t text_count;
 
   std::span<Value> text();
   std::span<const Value> text() const;
   std::span<Upvalue*> captures();
   std::span<Upvalue* const> captures() const;
+  std::span<WorkCapture> works();
+  std::span<const WorkCapture> works() const;
 };
 
 class Heap;
@@ -161,7 +194,10 @@ public:
   String* allocate_string(std::string_view value);
   Object* allocate_object(SymbolId symbol, std::uint32_t field_count);
   Buffer* allocate_buffer(std::size_t size);
-  Closure* allocate_closure(std::uint32_t capture_count, std::span<const Value> text);
+  Closure* allocate_closure(std::uint32_t capture_count, std::uint32_t work_capture_count,
+                            std::span<const Value> text);
+  Array* allocate_array(std::size_t capacity = 0);
+  void array_reserve(Array& array, std::size_t minimum_capacity);
   std::size_t live_allocations() const;
   std::size_t collection_count() const;
   void set_gc_threshold(std::size_t threshold);

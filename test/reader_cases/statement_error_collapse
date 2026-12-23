@@ -1,0 +1,4 @@
+::
+let x = call {
+emit 5
+::

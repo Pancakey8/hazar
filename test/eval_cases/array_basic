@@ -1,0 +1,6 @@
+::
+let a = array(1, 2, 3)
+emit at(a, 0)
+emit at(a, -1)
+emit at(a, 5)
+::

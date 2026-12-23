@@ -43,10 +43,12 @@ public:
   bool parse_statement(VM& vm, std::vector<Value>& emissions);
   bool parse_comment();
   bool parse_let_statement(VM& vm, std::vector<Value>& emissions);
+  bool parse_fun_statement(VM& vm, std::vector<Value>& emissions);
   bool parse_emit_statement(VM& vm, std::vector<Value>& emissions);
   bool parse_throw_statement(VM& vm, std::vector<Value>& emissions);
   bool parse_exit_statement(VM& vm, std::vector<Value>& emissions);
   bool parse_label_statement(VM& vm, std::vector<Value>& emissions);
+  bool parse_body(VM& vm, std::vector<Value>& statements, bool allow_raw, bool& raw);
   bool parse_expression(VM& vm, std::vector<Value>& emissions);
   bool parse_number(VM& vm, std::vector<Value>& emissions);
   bool parse_string_value(VM& vm, std::vector<Value>& emissions);
@@ -60,21 +62,35 @@ public:
   void fail_handler();
   bool handler_failed() const;
 
+  bool failure_pending() const;
+  void fail(std::string message);
+  void clear_failure();
+
   void read_line_contents(VM& vm, std::vector<Value>& emissions, std::vector<Value>& warnings);
 
 private:
+  struct ReadFailure {
+    std::string message;
+    std::size_t position = 0;
+  };
+
   std::string source;
   std::size_t position = 0;
   bool beginning_of_line = true;
   bool was_interrupted = false;
   bool handler_failed_flag = false;
+  std::size_t function_depth = 0;
   std::optional<std::size_t> active_escape_start;
+  std::optional<ReadFailure> failure;
 
   struct StatementStart {
     std::size_t length;
     std::vector<std::string> flags;
   };
 
+  void push_reader_error(VM& vm, std::vector<Value>& emissions, std::string_view message,
+                         SourceLocation location);
+  void collapse_statement_context();
   void read_document(VM& vm, std::vector<Value>& emissions);
   std::optional<StatementStart> statement_start();
   void read_statement_block(VM& vm, std::vector<Value>& emissions, const StatementStart& start);
@@ -84,8 +100,7 @@ private:
                        std::vector<Value>& emissions, std::vector<Value>& warnings);
   bool try_reading_escape(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
                           std::vector<Value>& emissions, std::vector<Value>& warnings);
-  void handle_backslash(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
-                        std::vector<Value>& emissions, std::vector<Value>& warnings);
+  void handle_backslash(VM& vm, std::vector<Value>& emissions, std::vector<Value>& warnings);
   void flush_plain(VM& vm, std::string& plain, std::optional<std::size_t>& plain_start,
                    std::vector<Value>& emissions, std::size_t end);
   void append_plain(std::string& plain, std::optional<std::size_t>& plain_start, char c,

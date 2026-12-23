@@ -1,0 +1,9 @@
+::
+fun identity(x) {
+  x
+}
+let f = identity { exit later }
+later: @{
+  call(f)
+}
+::
