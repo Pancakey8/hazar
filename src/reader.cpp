@@ -1519,7 +1519,7 @@ bool Reader::parse_expression_impl(VM& vm, std::vector<Value>& parsed, bool allo
       skip_ws();
       auto member = parse_name();
       if (member) {
-        const Value key = Value::from_symbol(vm.intern(*member), MEMBER_FIELD_SOURCE);
+        const Value key = Value::from_symbol(vm.intern(*member));
         const std::array<Value, 2> fields{parsed.front(), key};
         parsed.front() = make_ctor(vm, "at", fields, make_location(start, position));
         postfix = true;

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -889,6 +890,162 @@ Evaluation evaluate_match(VM& vm, const Value& node) {
   return result;
 }
 
+bool resolve_negative_index(std::int64_t& index, std::size_t count) {
+  if (index < 0) {
+    const std::uint64_t distance = static_cast<std::uint64_t>(-(index + 1)) + 1;
+    if (distance > count) {
+      return false;
+    }
+    index = static_cast<std::int64_t>(count - distance);
+  }
+  return static_cast<std::uint64_t>(index) < count;
+}
+
+bool parse_arg_field_name(std::string_view name, std::size_t& index) {
+  if (name.size() <= 3 || name.substr(0, 3) != "arg") {
+    return false;
+  }
+  if (name.size() > 4 && name[3] == '0') {
+    return false;
+  }
+  std::size_t value = 0;
+  for (std::size_t i = 3; i < name.size(); ++i) {
+    const char c = name[i];
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    const std::size_t digit = static_cast<std::size_t>(c - '0');
+    if (value > (std::numeric_limits<std::size_t>::max() - digit) / 10) {
+      return false;
+    }
+    value = value * 10 + digit;
+  }
+  index = value;
+  return true;
+}
+
+bool object_field_index(const VM& vm, const Object& object, SymbolId field_symbol,
+                        std::size_t& index, bool& rest_field) {
+  rest_field = false;
+  if (const CtorInfo* info = vm.ctor_info(object.ctor_symbol)) {
+    for (std::size_t i = 0; i < info->fields.size(); ++i) {
+      if (info->fields[i].name == field_symbol) {
+        index = i;
+        return true;
+      }
+    }
+    if (info->rest_name && *info->rest_name == field_symbol) {
+      rest_field = true;
+      return true;
+    }
+    return false;
+  }
+  if (vm.lookup_function(object.ctor_symbol) == nullptr) {
+    return false;
+  }
+  return parse_arg_field_name(vm.symbol_name(field_symbol), index);
+}
+
+Evaluation finish_at(std::vector<Value> diagnostics, Value value) {
+  Evaluation result;
+  result.values.push_back(value);
+  result.diagnostics = std::move(diagnostics);
+  return result;
+}
+
+Evaluation finish_at_warning(VM& vm, std::vector<Value> diagnostics, std::string_view message,
+                             SourceLocation location) {
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  diagnostics.push_back(make_diagnostic(vm, vm.warn_symbol, message, location));
+  return finish_at(std::move(diagnostics), Value::nil(location));
+}
+
+Evaluation evaluate_at(VM& vm, const Value& node) {
+  const std::span<Value> fields = node.object->fields();
+  if (fields.size() != 2) {
+    return make_error(vm, "at expects two arguments", node.source);
+  }
+  Evaluation receiver_result = evaluate_node(vm, fields[0]);
+  if (!receiver_result.status.is_normal()) {
+    return receiver_result;
+  }
+  Value receiver =
+      receiver_result.values.empty() ? Value::nil(fields[0].source) : receiver_result.values.back();
+  GCRoot receiver_root(vm.heap, receiver);
+  std::vector<Value> diagnostics = std::move(receiver_result.diagnostics);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  Value key = Value::nil(fields[1].source);
+  if (receiver.is_object() && receiver.object != nullptr && fields[1].is_symbol()) {
+    key = fields[1];
+  } else {
+    Evaluation key_result = evaluate_node(vm, fields[1]);
+    if (!key_result.status.is_normal()) {
+      return key_result;
+    }
+    if (!key_result.values.empty()) {
+      key = key_result.values.back();
+    }
+    diagnostics.insert(diagnostics.end(), key_result.diagnostics.begin(),
+                       key_result.diagnostics.end());
+  }
+  GCRoot key_root(vm.heap, key);
+  if (receiver.is_nil()) {
+    return finish_at_warning(vm, std::move(diagnostics), "at expects an array or object",
+                             node.source);
+  }
+  if (receiver.is_array() && receiver.array != nullptr) {
+    if (!key.is_int()) {
+      return make_error(vm, "at expects an integer index", node.source);
+    }
+    Array* array = receiver.array;
+    std::int64_t index = key.integer;
+    if (!resolve_negative_index(index, array->length)) {
+      return finish_at_warning(vm, std::move(diagnostics), "array index out of bounds",
+                               node.source);
+    }
+    return finish_at(std::move(diagnostics), array->elements()[static_cast<std::size_t>(index)]);
+  }
+  if (receiver.is_object() && receiver.object != nullptr) {
+    Object* object = receiver.object;
+    if (key.is_int()) {
+      std::int64_t index = key.integer;
+      if (!resolve_negative_index(index, object->field_count)) {
+        return finish_at_warning(vm, std::move(diagnostics), "object index out of bounds",
+                                 node.source);
+      }
+      return finish_at(std::move(diagnostics), object->fields()[static_cast<std::size_t>(index)]);
+    }
+    if (!key.is_symbol()) {
+      return make_error(vm, "at expects an integer index or symbol field", node.source);
+    }
+    std::size_t index = 0;
+    bool rest_field = false;
+    if (!object_field_index(vm, *object, key.symbol, index, rest_field)) {
+      return finish_at_warning(vm, std::move(diagnostics), "unknown object field", node.source);
+    }
+    if (rest_field) {
+      const CtorInfo* info = vm.ctor_info(object->ctor_symbol);
+      const std::size_t start =
+          std::min(info->fields.size(), static_cast<std::size_t>(object->field_count));
+      const std::size_t count =
+          object->field_count > start ? static_cast<std::size_t>(object->field_count) - start : 0;
+      Array* array = vm.heap.allocate_array(count);
+      GCRoot array_root(vm.heap, &array->header);
+      std::span<Value> slots = array->slots();
+      for (std::size_t i = 0; i < count; ++i) {
+        slots[i] = object->fields()[start + i];
+      }
+      array->length = count;
+      return finish_at(std::move(diagnostics), Value::from_array(array, node.source));
+    }
+    if (index >= object->field_count) {
+      return finish_at_warning(vm, std::move(diagnostics), "object field not present", node.source);
+    }
+    return finish_at(std::move(diagnostics), object->fields()[index]);
+  }
+  return make_error(vm, "at expects an array", node.source);
+}
+
 Evaluation evaluate_node(VM& vm, const Value& value) {
   if (value.is_symbol()) {
     return evaluate_symbol(vm, value);
@@ -904,6 +1061,9 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   }
   if (vm.match_symbol && symbol == *vm.match_symbol) {
     return evaluate_match(vm, value);
+  }
+  if (vm.at_symbol && symbol == *vm.at_symbol) {
+    return evaluate_at(vm, value);
   }
   if (vm.let_symbol && symbol == *vm.let_symbol) {
     return evaluate_let(vm, value);
@@ -986,15 +1146,6 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   const std::span<Value> call_fields = value.object->fields();
   for (std::size_t field_index = 0; field_index < call_fields.size(); ++field_index) {
     const Value& field = call_fields[field_index];
-    const bool member_field = field.is_symbol() &&
-                              field.source.source_id == MEMBER_FIELD_SOURCE.source_id &&
-                              field.source.offset == MEMBER_FIELD_SOURCE.offset &&
-                              field.source.start == MEMBER_FIELD_SOURCE.start;
-    if (vm.at_symbol && symbol == *vm.at_symbol && call_fields.size() == 2 && field_index == 1 &&
-        member_field) {
-      args.push_back(Value::from_symbol(field.symbol, field.source));
-      continue;
-    }
     Evaluation child = evaluate_node(vm, field);
     if (child.status.is_exit()) {
       return child;

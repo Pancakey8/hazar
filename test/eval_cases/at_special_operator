@@ -1,0 +1,13 @@
+::
+type T(a: int, b: int)
+let t = T(1, 2)
+let a = 99
+emit(at(t, a))
+emit(t.a)
+emit(at(t, add(0, 1)))
+emit(at(t, any()))
+emit(at(t, 2))
+let values = array(10, 20)
+let i = 1
+emit(at(values, i))
+::
