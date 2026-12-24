@@ -1,0 +1,13 @@
+::
+type Point(x: int, y: float, label?: string, ..extra)
+let p = Point(1, 2.5, "ok", 9, 10)
+emit(p.x)
+emit(p.y)
+emit(p.label)
+emit(p.extra)
+emit(p[0])
+emit(p[1])
+emit(p[2])
+emit(p[-1])
+emit(at(p, 0))
+::

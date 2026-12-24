@@ -104,6 +104,52 @@ Result eq_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
   return Result::normal();
 }
 
+Result neq_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                    SourceLocation location) {
+  (void)vm;
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "neq expects two arguments", location);
+  }
+  emissions.push_back(Value::from_bool(!values_equal(args[0], args[1]), location));
+  return Result::normal();
+}
+
+Result not_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                    SourceLocation location) {
+  if (args.size() != 1) {
+    return emit_error(vm, emissions, "not expects one argument", location);
+  }
+  if (!args[0].is_bool()) {
+    return emit_error(vm, emissions, "not expects a boolean", location);
+  }
+  emissions.push_back(Value::from_bool(!args[0].boolean, location));
+  return Result::normal();
+}
+
+template <bool IsAnd>
+Result logical_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                        SourceLocation location) {
+  if (args.empty()) {
+    return emit_error(
+        vm, emissions,
+        IsAnd ? "and expects at least one argument" : "or expects at least one argument", location);
+  }
+  bool result = IsAnd;
+  for (const Value& arg : args) {
+    if (!arg.is_bool()) {
+      return emit_error(vm, emissions, IsAnd ? "and expects booleans" : "or expects booleans",
+                        location);
+    }
+    if constexpr (IsAnd) {
+      result = result && arg.boolean;
+    } else {
+      result = result || arg.boolean;
+    }
+  }
+  emissions.push_back(Value::from_bool(result, location));
+  return Result::normal();
+}
+
 enum class OrderOperation {
   LESS,
   GREATER,
@@ -308,32 +354,139 @@ Result any_function(VM& vm, std::span<Value>, std::vector<Value>& emissions,
 
 bool array_argument(const Value& value) { return value.is_array() && value.array != nullptr; }
 
-Result at_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
-                   SourceLocation location) {
-  if (!array_argument(args[0])) {
-    return emit_error(vm, emissions, "at expects an array", location);
-  }
-  if (!args[1].is_int()) {
-    return emit_error(vm, emissions, "at expects an integer index", location);
-  }
-  Array* array = args[0].array;
-  std::int64_t index = args[1].integer;
+bool resolve_negative_index(std::int64_t& index, std::size_t count) {
   if (index < 0) {
     const std::uint64_t distance = static_cast<std::uint64_t>(-(index + 1)) + 1;
-    if (distance > array->length) {
+    if (distance > count) {
+      return false;
+    }
+    index = static_cast<std::int64_t>(count - distance);
+  }
+  return static_cast<std::uint64_t>(index) < count;
+}
+
+bool parse_arg_field_name(std::string_view name, std::size_t& index) {
+  if (name.size() <= 3 || name.substr(0, 3) != "arg") {
+    return false;
+  }
+  if (name.size() > 4 && name[3] == '0') {
+    return false;
+  }
+  std::size_t value = 0;
+  for (std::size_t i = 3; i < name.size(); ++i) {
+    const char c = name[i];
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    const std::size_t digit = static_cast<std::size_t>(c - '0');
+    if (value > (std::numeric_limits<std::size_t>::max() - digit) / 10) {
+      return false;
+    }
+    value = value * 10 + digit;
+  }
+  index = value;
+  return true;
+}
+
+bool object_field_index(const VM& vm, const Object& object, SymbolId field_symbol,
+                        std::size_t& index, bool& rest_field) {
+  rest_field = false;
+  if (const CtorInfo* info = vm.ctor_info(object.ctor_symbol)) {
+    for (std::size_t i = 0; i < info->fields.size(); ++i) {
+      if (info->fields[i].name == field_symbol) {
+        index = i;
+        return true;
+      }
+    }
+    if (info->rest_name && *info->rest_name == field_symbol) {
+      rest_field = true;
+      return true;
+    }
+    return false;
+  }
+  if (vm.lookup_function(object.ctor_symbol) == nullptr) {
+    return false;
+  }
+  return parse_arg_field_name(vm.symbol_name(field_symbol), index);
+}
+
+Result at_object_function(VM& vm, const Value& value, const Value& key,
+                          std::vector<Value>& emissions, SourceLocation location) {
+  Object* object = value.object;
+  if (key.is_int()) {
+    std::int64_t index = key.integer;
+    if (!resolve_negative_index(index, object->field_count)) {
+      emissions.push_back(Value::nil(location));
+      emit_warning(vm, emissions, "object index out of bounds", location);
+      return Result::normal();
+    }
+    emissions.push_back(object->fields()[static_cast<std::size_t>(index)]);
+    return Result::normal();
+  }
+  if (!key.is_symbol()) {
+    return emit_error(vm, emissions, "at expects an integer index or symbol field", location);
+  }
+  std::size_t index = 0;
+  bool rest_field = false;
+  if (!object_field_index(vm, *object, key.symbol, index, rest_field)) {
+    emissions.push_back(Value::nil(location));
+    emit_warning(vm, emissions, "unknown object field", location);
+    return Result::normal();
+  }
+  if (rest_field) {
+    const CtorInfo* info = vm.ctor_info(object->ctor_symbol);
+    const std::size_t start =
+        std::min(info->fields.size(), static_cast<std::size_t>(object->field_count));
+    const std::size_t count =
+        object->field_count > start ? static_cast<std::size_t>(object->field_count) - start : 0;
+    Array* array = vm.heap.allocate_array(count);
+    GCRoot array_root(vm.heap, &array->header);
+    std::span<Value> slots = array->slots();
+    for (std::size_t i = 0; i < count; ++i) {
+      slots[i] = object->fields()[start + i];
+    }
+    array->length = count;
+    const Value rest_value = Value::from_array(array, location);
+    emissions.push_back(rest_value);
+    return Result::normal();
+  }
+  if (index >= object->field_count) {
+    emissions.push_back(Value::nil(location));
+    emit_warning(vm, emissions, "object field not present", location);
+    return Result::normal();
+  }
+  emissions.push_back(object->fields()[index]);
+  return Result::normal();
+}
+
+Result at_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                   SourceLocation location) {
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "at expects two arguments", location);
+  }
+  if (args[0].is_nil()) {
+    emissions.push_back(Value::nil(location));
+    emit_warning(vm, emissions, "at expects an array or object", location);
+    return Result::normal();
+  }
+  if (array_argument(args[0])) {
+    if (!args[1].is_int()) {
+      return emit_error(vm, emissions, "at expects an integer index", location);
+    }
+    Array* array = args[0].array;
+    std::int64_t index = args[1].integer;
+    if (!resolve_negative_index(index, array->length)) {
       emissions.push_back(Value::nil(location));
       emit_warning(vm, emissions, "array index out of bounds", location);
       return Result::normal();
     }
-    index = static_cast<std::int64_t>(array->length - distance);
-  }
-  if (static_cast<std::uint64_t>(index) >= array->length) {
-    emissions.push_back(Value::nil(location));
-    emit_warning(vm, emissions, "array index out of bounds", location);
+    emissions.push_back(array->elements()[static_cast<std::size_t>(index)]);
     return Result::normal();
   }
-  emissions.push_back(array->elements()[static_cast<std::size_t>(index)]);
-  return Result::normal();
+  if (args[0].is_object() && args[0].object != nullptr) {
+    return at_object_function(vm, args[0], args[1], emissions, location);
+  }
+  return emit_error(vm, emissions, "at expects an array", location);
 }
 
 Result push_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
@@ -520,9 +673,9 @@ bool has_duplicate(std::span<const SymbolId> symbols) {
 Result define_function_macro(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
                              SourceLocation location, bool is_macro) {
   const std::string_view kind = is_macro ? "defmacro" : "defun";
-  if (args.size() != 4) {
+  if (args.size() != 5) {
     std::string message(kind);
-    message.append(" expects four arguments");
+    message.append(" expects five arguments");
     return emit_error(vm, emissions, message, location);
   }
   if (!args[0].is_symbol()) {
@@ -555,18 +708,33 @@ Result define_function_macro(VM& vm, std::span<Value> args, std::vector<Value>& 
   }
   std::vector<SymbolId> parameters = required;
   parameters.insert(parameters.end(), optional.begin(), optional.end());
+  std::optional<SymbolId> rest_name;
+  bool has_rest = false;
+  if (args[3].is_symbol()) {
+    rest_name = args[3].symbol;
+    has_rest = true;
+    parameters.push_back(*rest_name);
+  } else if (args[3].is_bool() && args[3].boolean) {
+    has_rest = true;
+  } else if (!args[3].is_nil()) {
+    std::string message(kind);
+    message.append(" expects a rest argument descriptor");
+    return emit_error(vm, emissions, message, location);
+  }
   if (has_duplicate(parameters)) {
     std::string message(kind);
     message.append(" has duplicate arguments");
     return emit_error(vm, emissions, message, location);
   }
-  if (!args[3].is_object() || args[3].object == nullptr || !vm.block_symbol ||
-      args[3].object->ctor_symbol != *vm.block_symbol) {
+  std::vector<SymbolId> named_parameters = required;
+  named_parameters.insert(named_parameters.end(), optional.begin(), optional.end());
+  if (!args[4].is_object() || args[4].object == nullptr || !vm.block_symbol ||
+      args[4].object->ctor_symbol != *vm.block_symbol) {
     std::string message(kind);
     message.append(" expects a block body");
     return emit_error(vm, emissions, message, location);
   }
-  const Value closure = eval::touch_block(vm, args[3], parameters);
+  const Value closure = eval::touch_block(vm, args[4], parameters);
   if (!closure.is_closure() || closure.closure == nullptr) {
     std::string message(kind);
     message.append(" could not form a closure");
@@ -574,9 +742,9 @@ Result define_function_macro(VM& vm, std::span<Value> args, std::vector<Value>& 
   }
   Function function;
   function.lower = static_cast<std::uint32_t>(required.size());
-  function.upper = static_cast<std::uint32_t>(parameters.size());
+  function.upper = has_rest ? VARIADIC : static_cast<std::uint32_t>(named_parameters.size());
   function.is_macro = is_macro;
-  function.implementation = UserFunction{closure.closure, parameters};
+  function.implementation = UserFunction{closure.closure, named_parameters, rest_name};
   if (vm.call_stack.size() > 1) {
     function.name = name;
     if (!vm.declare_function(name, std::move(function))) {
@@ -657,6 +825,27 @@ void register_constructors(VM& vm) {
   }
   vm.error_symbol = vm.ctor_symbol("error");
   vm.warn_symbol = vm.ctor_symbol("warn");
+  const SymbolId message_symbol = vm.intern("message");
+  CtorInfo diagnostic;
+  diagnostic.fields.push_back(CtorField{message_symbol, std::nullopt, false});
+  diagnostic.lower = 1;
+  diagnostic.upper = 1;
+  if (vm.error_symbol) {
+    vm.set_ctor_info(*vm.error_symbol, diagnostic);
+  }
+  if (vm.warn_symbol) {
+    vm.set_ctor_info(*vm.warn_symbol, diagnostic);
+  }
+  const SymbolId contents_symbol = vm.intern("contents");
+  CtorInfo wrapped;
+  wrapped.rest_name = contents_symbol;
+  wrapped.lower = 0;
+  wrapped.upper = VARIADIC;
+  for (const std::string_view name : {"italic", "bold", "heading1", "heading2", "heading3"}) {
+    if (const auto symbol = vm.ctor_symbol(name)) {
+      vm.set_ctor_info(*symbol, wrapped);
+    }
+  }
 }
 
 void register_functions(VM& vm) {
@@ -673,6 +862,8 @@ void register_functions(VM& vm) {
   vm.set_symbol = vm.intern("set");
   vm.match_symbol = vm.intern("match");
   vm.any_symbol = vm.intern("any");
+  vm.type_symbol = vm.intern("type");
+  vm.at_symbol = vm.intern("at");
   (void)vm.define_function("add", make_arithmetic_function<fixed_string("add")>());
   (void)vm.define_function("sub", make_arithmetic_function<fixed_string("sub")>());
   (void)vm.define_function("mult", make_arithmetic_function<fixed_string("mult")>());
@@ -700,6 +891,10 @@ void register_functions(VM& vm) {
   (void)vm.define_function("loop", make_function(1, 1, loop_function, true));
   (void)vm.define_function("while", make_function(2, 2, while_function, true));
   (void)vm.define_function("eq", make_function(2, 2, eq_function));
+  (void)vm.define_function("neq", make_function(2, 2, neq_function));
+  (void)vm.define_function("not", make_function(1, 1, not_function));
+  (void)vm.define_function("and", make_function(1, VARIADIC, logical_function<true>));
+  (void)vm.define_function("or", make_function(1, VARIADIC, logical_function<false>));
   (void)vm.define_function("less", make_function(2, 2, compare_function<OrderOperation::LESS>));
   (void)vm.define_function("greater",
                            make_function(2, 2, compare_function<OrderOperation::GREATER>));
@@ -712,7 +907,7 @@ void register_functions(VM& vm) {
   (void)vm.define_function("pop", make_function(1, 1, pop_function));
   (void)vm.define_function("defun",
                            make_function(
-                               4, 4,
+                               5, 5,
                                [](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
                                   SourceLocation location) -> Result {
                                  return define_function_macro(vm, args, emissions, location, false);
@@ -720,7 +915,7 @@ void register_functions(VM& vm) {
                                true));
   (void)vm.define_function("defmacro",
                            make_function(
-                               4, 4,
+                               5, 5,
                                [](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
                                   SourceLocation location) -> Result {
                                  return define_function_macro(vm, args, emissions, location, true);

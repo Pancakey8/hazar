@@ -1,0 +1,7 @@
+::
+fun f(a, ..) { a }
+fun g(..rest) { rest }
+emit(f(1, 2, 3))
+emit(g())
+emit(g(4, 5))
+::

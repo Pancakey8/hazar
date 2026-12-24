@@ -1,0 +1,5 @@
+::
+match x {
+  _ -> { type Local(a) }
+}
+::

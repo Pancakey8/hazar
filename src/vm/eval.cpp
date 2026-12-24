@@ -23,6 +23,12 @@ struct Evaluation {
   Value error = Value::nil();
 };
 
+struct MacroEvaluationGuard {
+  VM& vm;
+  explicit MacroEvaluationGuard(VM& vm_ref) : vm(vm_ref) { ++vm.macro_depth; }
+  ~MacroEvaluationGuard() { --vm.macro_depth; }
+};
+
 Evaluation evaluate_node(VM& vm, const Value& value);
 
 bool is_ctor(const Value& value, const std::optional<SymbolId>& symbol) {
@@ -59,6 +65,79 @@ Evaluation make_error(VM& vm, std::string_view message, SourceLocation location)
   result.status = Result::interrupt();
   result.error = make_diagnostic(vm, vm.error_symbol, message, location);
   return result;
+}
+
+bool extract_ast_sequence(const VM& vm, const Value& value, std::span<const Value>& out) {
+  if (value.is_array() && value.array != nullptr) {
+    out = value.array->elements();
+    return true;
+  }
+  if (value.is_object() && value.object != nullptr && vm.array_symbol &&
+      value.object->ctor_symbol == *vm.array_symbol) {
+    out = value.object->fields();
+    return true;
+  }
+  return false;
+}
+
+bool is_primitive_type_name(std::string_view name) {
+  return name == "int" || name == "float" || name == "string" || name == "nil" || name == "bool" ||
+         name == "symbol" || name == "object" || name == "closure" || name == "array";
+}
+
+bool known_type_hint(const VM& vm, SymbolId hint, SymbolId declaring) {
+  return is_primitive_type_name(vm.symbol_name(hint)) || vm.ctors.contains(hint) ||
+         hint == declaring;
+}
+
+bool value_matches_type(const VM& vm, SymbolId hint, const Value& value) {
+  const std::string_view name = vm.symbol_name(hint);
+  if (name == "int") {
+    return value.is_int();
+  }
+  if (name == "float") {
+    return value.is_float();
+  }
+  if (name == "string") {
+    return value.is_string();
+  }
+  if (name == "nil") {
+    return value.is_nil();
+  }
+  if (name == "bool") {
+    return value.is_bool();
+  }
+  if (name == "symbol") {
+    return value.is_symbol();
+  }
+  if (name == "object") {
+    return value.is_object() && value.object != nullptr;
+  }
+  if (name == "closure") {
+    return value.is_closure() && value.closure != nullptr;
+  }
+  if (name == "array") {
+    return value.is_array() && value.array != nullptr;
+  }
+  if (vm.ctors.contains(hint)) {
+    return value.is_object() && value.object != nullptr && value.object->ctor_symbol == hint;
+  }
+  return false;
+}
+
+void adjust_constructor_arity(VM& vm, const CtorInfo& info, std::vector<Value>& args,
+                              std::vector<Value>& diagnostics, SourceLocation location) {
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  if (args.size() < info.lower) {
+    while (args.size() < info.lower) {
+      args.push_back(Value::nil(location));
+    }
+    diagnostics.push_back(make_diagnostic(vm, vm.warn_symbol, "not enough arguments", location));
+  }
+  if (info.upper != VARIADIC && args.size() > info.upper) {
+    args.resize(info.upper);
+    diagnostics.push_back(make_diagnostic(vm, vm.warn_symbol, "too many arguments", location));
+  }
 }
 
 void adjust_arity(VM& vm, const Function& callee, std::vector<Value>& args,
@@ -129,6 +208,10 @@ struct TouchScan {
       return;
     }
     if (vm.any_symbol && pattern.object->ctor_symbol == *vm.any_symbol) {
+      const std::span<Value> fields = pattern.object->fields();
+      if (fields.size() == 1 && fields[0].is_symbol()) {
+        out.push_back(fields[0].symbol);
+      }
       return;
     }
     for (const Value& field : pattern.object->fields()) {
@@ -317,6 +400,111 @@ Evaluation evaluate_let(VM& vm, const Value& node) {
   if (rhs.status.is_interrupt()) {
     result.diagnostics.push_back(rhs.error);
   }
+  return result;
+}
+
+Evaluation evaluate_type(VM& vm, const Value& node) {
+  if (vm.call_stack.size() != 1 || vm.macro_depth != 0) {
+    return make_error(vm, "type: definitions must be top level", node.source);
+  }
+  const std::span<Value> fields = node.object->fields();
+  if (fields.size() != 4) {
+    return make_error(vm, "type expects four arguments", node.source);
+  }
+  if (!fields[0].is_symbol()) {
+    return make_error(vm, "type expects a symbol name", node.source);
+  }
+  const SymbolId name = fields[0].symbol;
+  if (vm.is_special_operator(name)) {
+    std::string message = "cannot define constructor over special operator: ";
+    message.append(vm.symbol_name(name));
+    return make_error(vm, message, node.source);
+  }
+  if (vm.functions.contains(name) || vm.lookup_function(name) != nullptr) {
+    std::string message = "constructor name is already a function: ";
+    message.append(vm.symbol_name(name));
+    return make_error(vm, message, node.source);
+  }
+  if (vm.ctors.contains(name)) {
+    std::string message = "constructor already defined: ";
+    message.append(vm.symbol_name(name));
+    return make_error(vm, message, node.source);
+  }
+  std::span<const Value> required_descriptors;
+  std::span<const Value> optional_descriptors;
+  if (!extract_ast_sequence(vm, fields[1], required_descriptors)) {
+    return make_error(vm, "type expects an array of required fields", node.source);
+  }
+  if (!extract_ast_sequence(vm, fields[2], optional_descriptors)) {
+    return make_error(vm, "type expects an array of optional fields", node.source);
+  }
+  bool has_rest = false;
+  std::optional<SymbolId> rest_name;
+  if (fields[3].is_nil()) {
+    has_rest = false;
+  } else if (fields[3].is_bool() && fields[3].boolean) {
+    has_rest = true;
+  } else if (fields[3].is_symbol()) {
+    has_rest = true;
+    rest_name = fields[3].symbol;
+  } else {
+    return make_error(vm, "type expects a rest field descriptor", node.source);
+  }
+  std::vector<CtorField> ctor_fields;
+  auto append_descriptors = [&](std::span<const Value> descriptors, bool optional) -> bool {
+    for (const Value& descriptor : descriptors) {
+      std::span<const Value> pair;
+      if (!extract_ast_sequence(vm, descriptor, pair) || pair.size() != 2) {
+        return false;
+      }
+      if (!pair[0].is_symbol()) {
+        return false;
+      }
+      if (!pair[1].is_nil() && !pair[1].is_symbol()) {
+        return false;
+      }
+      std::optional<SymbolId> hint;
+      if (pair[1].is_symbol()) {
+        hint = pair[1].symbol;
+        if (!known_type_hint(vm, *hint, name)) {
+          return false;
+        }
+      }
+      const SymbolId field_name = pair[0].symbol;
+      for (const CtorField& existing : ctor_fields) {
+        if (existing.name == field_name) {
+          return false;
+        }
+      }
+      ctor_fields.push_back(CtorField{field_name, hint, optional});
+    }
+    return true;
+  };
+  if (!append_descriptors(required_descriptors, false) ||
+      !append_descriptors(optional_descriptors, true)) {
+    return make_error(vm, "invalid type field declaration", node.source);
+  }
+  if (rest_name) {
+    for (const CtorField& existing : ctor_fields) {
+      if (existing.name == *rest_name) {
+        return make_error(vm, "duplicate type field name", node.source);
+      }
+    }
+  }
+  CtorInfo info;
+  info.fields = std::move(ctor_fields);
+  info.rest_name = rest_name;
+  info.lower = static_cast<std::uint32_t>(required_descriptors.size());
+  info.upper =
+      has_rest
+          ? VARIADIC
+          : static_cast<std::uint32_t>(required_descriptors.size() + optional_descriptors.size());
+  if (!vm.define_constructor(vm.symbol_name(name), std::move(info))) {
+    std::string message = "cannot define constructor: ";
+    message.append(vm.symbol_name(name));
+    return make_error(vm, message, node.source);
+  }
+  Evaluation result;
   return result;
 }
 
@@ -560,29 +748,46 @@ bool is_any_pattern(const VM& vm, const Value& value) {
          value.object->ctor_symbol == *vm.any_symbol;
 }
 
-bool match_pattern(VM& vm, const Value& pattern, const Value& value,
-                   std::vector<Binding>& bindings);
+bool match_pattern(VM& vm, const Value& pattern, const Value& value, std::vector<Binding>& bindings,
+                   std::vector<Value>& binding_roots);
 
 template <typename Accessor>
 bool match_sequence(VM& vm, std::span<const Value> patterns, std::size_t count, Accessor accessor,
-                    std::vector<Binding>& bindings) {
+                    std::vector<Binding>& bindings, std::vector<Value>& binding_roots) {
   const bool rest = !patterns.empty() && is_any_pattern(vm, patterns.back());
   const std::size_t fixed = rest ? patterns.size() - 1 : patterns.size();
   if (rest ? count < fixed : count != fixed) {
     return false;
   }
   for (std::size_t i = 0; i < fixed; ++i) {
-    if (!match_pattern(vm, patterns[i], accessor(i), bindings)) {
+    if (!match_pattern(vm, patterns[i], accessor(i), bindings, binding_roots)) {
       return false;
+    }
+  }
+  if (rest) {
+    const std::span<const Value> fields = patterns.back().object->fields();
+    if (fields.size() == 1 && fields[0].is_symbol()) {
+      const std::size_t remaining = count - fixed;
+      Array* array = vm.heap.allocate_array(remaining);
+      GCRoot array_root(vm.heap, &array->header);
+      std::span<Value> slots = array->slots();
+      for (std::size_t i = 0; i < remaining; ++i) {
+        slots[i] = accessor(fixed + i);
+      }
+      array->length = remaining;
+      const Value rest_value = Value::from_array(array);
+      bindings.push_back(Binding{fields[0].symbol, rest_value});
+      binding_roots.push_back(rest_value);
     }
   }
   return true;
 }
 
-bool match_pattern(VM& vm, const Value& pattern, const Value& value,
-                   std::vector<Binding>& bindings) {
+bool match_pattern(VM& vm, const Value& pattern, const Value& value, std::vector<Binding>& bindings,
+                   std::vector<Value>& binding_roots) {
   if (pattern.is_symbol()) {
     bindings.push_back(Binding{pattern.symbol, value});
+    binding_roots.push_back(value);
     return true;
   }
   if (!pattern.is_object() || pattern.object == nullptr) {
@@ -599,7 +804,8 @@ bool match_pattern(VM& vm, const Value& pattern, const Value& value,
     }
     const std::span<Value> elements = value.array->elements();
     return match_sequence(
-        vm, fields, elements.size(), [&](std::size_t index) { return elements[index]; }, bindings);
+        vm, fields, elements.size(), [&](std::size_t index) { return elements[index]; }, bindings,
+        binding_roots);
   }
   if (!value.is_object() || value.object == nullptr || value.object->ctor_symbol != symbol) {
     return false;
@@ -607,7 +813,7 @@ bool match_pattern(VM& vm, const Value& pattern, const Value& value,
   const std::span<Value> object_fields = value.object->fields();
   return match_sequence(
       vm, fields, object_fields.size(), [&](std::size_t index) { return object_fields[index]; },
-      bindings);
+      bindings, binding_roots);
 }
 
 Evaluation evaluate_match_body(VM& vm, const Value& body, SourceLocation location) {
@@ -659,7 +865,9 @@ Evaluation evaluate_match(VM& vm, const Value& node) {
   GCRoot subject_diagnostics_root(vm.heap, &subject_diagnostics);
   for (std::size_t i = 1; i + 1 < fields.size(); i += 2) {
     std::vector<Binding> branch_bindings;
-    if (!match_pattern(vm, fields[i], value, branch_bindings)) {
+    std::vector<Value> branch_roots;
+    GCRoot branch_roots_root(vm.heap, &branch_roots);
+    if (!match_pattern(vm, fields[i], value, branch_bindings, branch_roots)) {
       continue;
     }
     const std::size_t top = vm.bindings.size();
@@ -706,6 +914,9 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   if (vm.rawblock_symbol && symbol == *vm.rawblock_symbol) {
     return evaluate_rawblock(vm, value);
   }
+  if (vm.type_symbol && symbol == *vm.type_symbol) {
+    return evaluate_type(vm, value);
+  }
   if (vm.emit_symbol && symbol == *vm.emit_symbol) {
     return evaluate_emit(vm, value);
   }
@@ -749,14 +960,17 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
     split_emissions(vm, macro_emissions, macro_values, macro_diagnostics);
     Evaluation result;
     result.diagnostics = std::move(arity_diagnostics);
-    for (const Value& macro_value : macro_values) {
-      Evaluation expanded = evaluate_node(vm, macro_value);
-      if (!expanded.status.is_normal()) {
-        return expanded;
+    {
+      MacroEvaluationGuard macro_guard(vm);
+      for (const Value& macro_value : macro_values) {
+        Evaluation expanded = evaluate_node(vm, macro_value);
+        if (!expanded.status.is_normal()) {
+          return expanded;
+        }
+        result.values.insert(result.values.end(), expanded.values.begin(), expanded.values.end());
+        result.diagnostics.insert(result.diagnostics.end(), expanded.diagnostics.begin(),
+                                  expanded.diagnostics.end());
       }
-      result.values.insert(result.values.end(), expanded.values.begin(), expanded.values.end());
-      result.diagnostics.insert(result.diagnostics.end(), expanded.diagnostics.begin(),
-                                expanded.diagnostics.end());
     }
     result.diagnostics.insert(result.diagnostics.end(), macro_diagnostics.begin(),
                               macro_diagnostics.end());
@@ -769,7 +983,18 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   GCRoot args_root(vm.heap, &args);
   GCRoot field_diagnostics_root(vm.heap, &field_diagnostics);
   GCRoot first_error_root(vm.heap, &first_error);
-  for (const Value& field : value.object->fields()) {
+  const std::span<Value> call_fields = value.object->fields();
+  for (std::size_t field_index = 0; field_index < call_fields.size(); ++field_index) {
+    const Value& field = call_fields[field_index];
+    const bool member_field = field.is_symbol() &&
+                              field.source.source_id == MEMBER_FIELD_SOURCE.source_id &&
+                              field.source.offset == MEMBER_FIELD_SOURCE.offset &&
+                              field.source.start == MEMBER_FIELD_SOURCE.start;
+    if (vm.at_symbol && symbol == *vm.at_symbol && call_fields.size() == 2 && field_index == 1 &&
+        member_field) {
+      args.push_back(Value::from_symbol(field.symbol, field.source));
+      continue;
+    }
     Evaluation child = evaluate_node(vm, field);
     if (child.status.is_exit()) {
       return child;
@@ -834,9 +1059,29 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
     return result;
   }
   if (vm.ctors.contains(symbol)) {
+    std::vector<Value> arity_diagnostics;
+    GCRoot arity_root(vm.heap, &arity_diagnostics);
+    if (const CtorInfo* info = vm.ctor_info(symbol)) {
+      adjust_constructor_arity(vm, *info, args, arity_diagnostics, value.source);
+      for (std::size_t i = 0; i < info->fields.size(); ++i) {
+        const CtorField& field = info->fields[i];
+        if (!field.type_hint || i >= args.size()) {
+          continue;
+        }
+        if (!value_matches_type(vm, *field.type_hint, args[i])) {
+          std::string message = "type mismatch for field ";
+          message.append(vm.symbol_name(field.name));
+          message.append(": expected ");
+          message.append(vm.symbol_name(*field.type_hint));
+          return make_error(vm, message, value.source);
+        }
+      }
+    }
     Evaluation result;
     result.values.push_back(vm.make_object(symbol, args, value.source));
     result.diagnostics = std::move(field_diagnostics);
+    result.diagnostics.insert(result.diagnostics.end(), arity_diagnostics.begin(),
+                              arity_diagnostics.end());
     return result;
   }
   std::string message = "unknown name: ";
@@ -883,7 +1128,8 @@ Result evaluate_value(VM& vm, const Value& value, std::vector<Value>& emissions)
 
 Result invoke_closure_text(VM& vm, Closure* closure, std::vector<Value>& emissions,
                            std::optional<SymbolId> work_symbol,
-                           std::span<const SymbolId> parameters, std::span<Value> args) {
+                           std::span<const SymbolId> parameters, std::span<Value> args,
+                           std::optional<SymbolId> rest = std::nullopt) {
   GCRoot emissions_root(vm.heap, &emissions);
   GCRoot closure_root(vm.heap, &closure->header);
   EmissionScope emission_scope(vm, emissions);
@@ -897,6 +1143,19 @@ Result invoke_closure_text(VM& vm, Closure* closure, std::vector<Value>& emissio
   }
   for (std::size_t i = 0; i < parameters.size(); ++i) {
     vm.push_binding(parameters[i], i < args.size() ? args[i] : Value::nil());
+  }
+  if (rest) {
+    const std::size_t start = parameters.size();
+    const std::size_t count = args.size() > start ? args.size() - start : 0;
+    Array* array = vm.heap.allocate_array(count);
+    GCRoot array_root(vm.heap, &array->header);
+    std::span<Value> slots = array->slots();
+    for (std::size_t i = 0; i < count; ++i) {
+      slots[i] = args[start + i];
+    }
+    array->length = count;
+    const Value rest_value = Value::from_array(array);
+    vm.push_binding(*rest, rest_value);
   }
   std::vector<Value> last_values;
   std::vector<Value> diagnostics;
@@ -949,7 +1208,8 @@ Result invoke_user_function(VM& vm, const UserFunction& function, std::span<Valu
     emissions.push_back(error.error);
     return error.status;
   }
-  return invoke_closure_text(vm, function.body, emissions, name, function.parameters, args);
+  return invoke_closure_text(vm, function.body, emissions, name, function.parameters, args,
+                             function.rest);
 }
 
 Result evaluate(VM& vm, std::span<const Value> ast, std::vector<Value>& emissions) {

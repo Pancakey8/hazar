@@ -1,1 +1,1 @@
-\do(\defun(\sym(foo), \array(\sym(x), \sym(y)), \array(\sym(z), \sym(t)), \block(\add(\sym(x), \sym(y)))), \defmacro(\sym(bar), \array(), \array(), \block(1)))
+\do(\defun(\sym(foo), \array(\sym(x), \sym(y)), \array(\sym(z), \sym(t)), \nil, \block(\add(\sym(x), \sym(y)))), \defmacro(\sym(bar), \array(), \array(), \nil, \block(1)))

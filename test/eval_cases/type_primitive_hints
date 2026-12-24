@@ -1,0 +1,13 @@
+::
+type H(i: int, f: float, s: string, n: nil, b: bool, y: symbol, o: object, a: array, w: bold)
+let v = H(1, 2.5, "s", nil, true, any(), bold(2), array(3), bold(4))
+emit(v.i)
+emit(v.f)
+emit(v.s)
+emit(v.n)
+emit(v.b)
+emit(eq(v.y, v.y))
+emit(v.o.contents)
+emit(v.a[0])
+emit(v.w.contents)
+::

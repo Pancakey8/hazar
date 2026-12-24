@@ -1,0 +1,12 @@
+::
+type T(a, b?: int, ..rest)
+let missing = T()
+emit(missing.a)
+emit(missing.rest)
+let one = T(1)
+emit(one.a)
+emit(one.rest)
+let many = T(1, 2, 3, 4)
+emit(many.b)
+emit(many.rest)
+::

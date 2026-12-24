@@ -1,0 +1,1 @@
+\do(\add(2, \mult(3, 4)), \add(\mult(2, 3), 4), \sub(\sub(10, 3), 2), \div(\div(8, 2), 2), \or(\sym(true), \and(\sym(false), \sym(false))), \neq(\eq(\sym(a), \sym(b)), \sym(c)), \eq(\not(\sym(a)), \sym(b)), \less_eq(\less(\sym(a), \sym(b)), \sym(c)), \not(\at(\sym(a), \sym(b))), \at(\at(\at(\sym(a), \sym(b)), 0), \sym(c)))

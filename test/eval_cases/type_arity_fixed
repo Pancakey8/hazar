@@ -1,0 +1,8 @@
+::
+type T(a, b?)
+let fewer = T()
+emit(fewer.a)
+let more = T(1, 2, 3)
+emit(more.a)
+emit(more.b)
+::

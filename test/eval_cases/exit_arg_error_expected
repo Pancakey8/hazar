@@ -1,1 +1,1 @@
-\error("invalid statement")
+\error("group: expected ')'")

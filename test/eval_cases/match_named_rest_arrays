@@ -1,0 +1,11 @@
+::
+let values = array(1, 2, 3, 4)
+emit(match values {
+  array(x, y, ..rest) -> { array(x, y, rest) },
+  _ -> { "no" }
+})
+emit(match array(1) {
+  array(x, ..rest) -> { array(x, rest) },
+  _ -> { "no" }
+})
+::

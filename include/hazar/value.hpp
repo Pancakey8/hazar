@@ -45,6 +45,8 @@ struct SourceLocation {
   std::uint32_t start = 0;
 };
 
+inline constexpr SourceLocation MEMBER_FIELD_SOURCE{0xFFFFu, 0xFFFFu, 0xFFFFFFFFu};
+
 struct String;
 struct Object;
 struct Closure;

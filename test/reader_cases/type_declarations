@@ -1,0 +1,8 @@
+::
+type Empty()
+type Point(x: int, y: float)
+type Widget(a: int, b?: string, ..extra)
+type RestOnly(..)
+type UnnamedRest(a: int, ..)
+type NamedRest(name, ..remaining)
+::

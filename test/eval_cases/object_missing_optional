@@ -1,0 +1,6 @@
+::
+type T(a: int, b?: int)
+let t = T(1)
+emit(t.a)
+emit(t.b)
+::

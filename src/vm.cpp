@@ -58,8 +58,9 @@ bool VM::define_function(std::string_view name, Function function, bool redefine
 
 bool VM::is_special_operator(SymbolId symbol) const {
   const std::initializer_list<std::optional<SymbolId>> specials = {
-      let_symbol,   block_symbol, rawblock_symbol, emit_symbol,     throw_symbol, exit_symbol,
-      label_symbol, array_symbol, defun_symbol,    defmacro_symbol, set_symbol,   match_symbol,
+      let_symbol,  block_symbol, rawblock_symbol, emit_symbol,  throw_symbol,
+      exit_symbol, label_symbol, array_symbol,    defun_symbol, defmacro_symbol,
+      set_symbol,  match_symbol, type_symbol,
   };
   for (const std::optional<SymbolId>& special : specials) {
     if (special && *special == symbol) {
@@ -76,6 +77,28 @@ std::optional<SymbolId> VM::define_ctor(std::string_view name) {
   }
   ctors.insert(symbol);
   return symbol;
+}
+
+bool VM::define_constructor(std::string_view name, CtorInfo info) {
+  const SymbolId symbol = intern(name);
+  if (functions.contains(symbol) || is_special_operator(symbol) || ctors.contains(symbol)) {
+    return false;
+  }
+  ctors.insert(symbol);
+  ctor_infos.emplace(symbol, std::move(info));
+  return true;
+}
+
+void VM::set_ctor_info(SymbolId symbol, CtorInfo info) {
+  ctor_infos.insert_or_assign(symbol, std::move(info));
+}
+
+const CtorInfo* VM::ctor_info(SymbolId symbol) const {
+  const auto found = ctor_infos.find(symbol);
+  if (found == ctor_infos.end()) {
+    return nullptr;
+  }
+  return &found->second;
 }
 
 std::optional<SymbolId> VM::ctor_symbol(std::string_view name) const {

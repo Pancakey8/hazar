@@ -1,0 +1,11 @@
+::
+emit(match bold(1, 2, 3) {
+  bold(head, ..tail) -> { array(head, tail) }
+})
+emit(match bold(1) {
+  bold(only, ..tail) -> { array(only, tail) }
+})
+emit(match bold(1, 2) {
+  bold(..tail) -> { tail }
+})
+::

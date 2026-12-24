@@ -1,0 +1,1 @@
+\do(\defun(\sym(required), \array(\sym(a), \sym(b)), \array(), \sym(rest), \block()), \defun(\sym(optional), \array(\sym(a)), \array(\sym(b)), \sym(rest), \block()), \defun(\sym(unnamed), \array(\sym(a)), \array(), \true, \block()), \defun(\sym(only_rest), \array(), \array(), \true, \block()))

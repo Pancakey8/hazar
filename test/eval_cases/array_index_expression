@@ -1,0 +1,8 @@
+::
+let a = array(10, 20, 30)
+let i = 1
+emit(a[i])
+emit(a[i + 1])
+emit(a[-1])
+emit(a[3])
+::

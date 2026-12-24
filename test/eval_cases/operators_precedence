@@ -1,0 +1,10 @@
+::
+emit(2 + 3 * 4)
+emit(2 * 3 + 4)
+emit(10 - 3 - 2)
+emit(8 / 2 / 2)
+emit(true or false and false)
+emit(!false == true)
+emit(!(1 + 2 == 3))
+emit(1 == 1 != false)
+::

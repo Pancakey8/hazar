@@ -1,0 +1,12 @@
+"problem"
+"careful"
+\array(1, 2)
+\array(1, 2, 3)
+\array()
+1
+2
+\nil
+\array(1, 2)
+\nil
+\warn("object index out of bounds")
+\warn("unknown object field")

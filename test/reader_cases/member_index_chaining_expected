@@ -1,0 +1,1 @@
+\do(\at(\at(\sym(a), \sym(b)), \sym(c)), \at(\sym(a), \sym(i)), \at(\sym(a), \add(\sym(i), 1)), \at(\at(\at(\at(\sym(a), \sym(b)), \sym(i)), \sym(c)), 0), \at(\foo(1), \sym(bar)))

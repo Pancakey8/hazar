@@ -1,0 +1,5 @@
+::
+type T(a: int)
+let t = T(1)
+at(t, "a")
+::

@@ -1,0 +1,10 @@
+::
+type Inner(value: int)
+type Outer(inner: Inner, name: string)
+let inner = Inner(7)
+let outer = Outer(inner, "ok")
+let value = 99
+emit(outer.inner.value)
+emit(value)
+emit(outer[0][0])
+::

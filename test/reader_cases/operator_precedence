@@ -1,0 +1,12 @@
+::
+2 + 3 * 4
+2 * 3 + 4
+10 - 3 - 2
+8 / 2 / 2
+true or false and false
+a == b != c
+!a == b
+a < b <= c
+!a.b
+a.b[0].c
+::

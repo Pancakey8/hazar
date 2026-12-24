@@ -1,0 +1,9 @@
+::
+type Wrapper(f: closure, value: int)
+fun apply(value, f) {
+  let w = Wrapper(f, value)
+  emit(w.value)
+  emit(call(w.f))
+}
+apply(7) { 1 + 2 }
+::

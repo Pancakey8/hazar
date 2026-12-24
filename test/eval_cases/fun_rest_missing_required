@@ -1,0 +1,6 @@
+::
+fun f(a, b, ..rest) {
+  array(a, b, rest)
+}
+emit(f())
+::

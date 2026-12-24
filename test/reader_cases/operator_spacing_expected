@@ -1,0 +1,1 @@
+\do(\sym(panda), \sym(stands), \add(\sym(panda), \sym(stands)), \add(\sym(panda), \sym(stands)), \and(\sym(a), \sym(b)), \or(\sym(a), \sym(b)), \f(\sym(x)), \sym(f), \sym(x))

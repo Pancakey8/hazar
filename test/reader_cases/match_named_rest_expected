@@ -1,0 +1,1 @@
+\do(\match(\array(1, 2, 3), \array(\sym(x), \any(\sym(rest))), \block(), \object(\sym(a), \any(\sym(ignored))), \block(), \nested(\other(\sym(a), \any(\sym(inner))), \any(\sym(tail))), \block()))

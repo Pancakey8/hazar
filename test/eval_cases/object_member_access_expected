@@ -1,0 +1,19 @@
+1
+"two"
+\true
+\array(4, 5)
+1
+"two"
+4
+5
+1
+\nil
+\nil
+1
+5
+\nil
+\nil
+\warn("object index out of bounds")
+\warn("object index out of bounds")
+\warn("at expects an array or object")
+\warn("unknown object field")

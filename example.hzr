@@ -1,13 +1,7 @@
+:: quiet
+let st = true
+let e = false
+let store = st or e
 ::
-let i = 0
 
-while(less(i, 10)) {
-  i = add(i, 1)
-  match eq(i, 8) {
-    true -> {
-      exit @break
-    },
-    _ -> { i }
-  }
-}
-::
+Store is \store

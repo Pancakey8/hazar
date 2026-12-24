@@ -1,0 +1,6 @@
+::
+macro fields(x, y) {
+  emit(array(x.arg0, x.arg1, y.arg0, y.arg1, y.arg2))
+}
+fields(add(10, 20), mult(2, 3, 4))
+::

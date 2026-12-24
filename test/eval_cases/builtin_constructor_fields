@@ -1,0 +1,13 @@
+::
+emit(error("problem").message)
+emit(warn("careful").message)
+emit(italic(1, 2).contents)
+emit(bold(1, 2, 3).contents)
+emit(heading1().contents)
+let w = bold(1, 2)
+emit(w[0])
+emit(w[-1])
+emit(w[3])
+emit(w.contents)
+emit(w.unknown)
+::

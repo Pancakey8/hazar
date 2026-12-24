@@ -36,6 +36,19 @@ struct FunctionBinding {
   Function function;
 };
 
+struct CtorField {
+  SymbolId name = 0;
+  std::optional<SymbolId> type_hint;
+  bool optional = false;
+};
+
+struct CtorInfo {
+  std::vector<CtorField> fields;
+  std::optional<SymbolId> rest_name;
+  std::uint32_t lower = 0;
+  std::uint32_t upper = 0;
+};
+
 struct Work {
   std::uint64_t id = NO_WORK;
   std::uint64_t generation = 0;
@@ -55,6 +68,7 @@ struct VM {
   std::vector<Work> work_stack;
   std::uint64_t next_work_id = 1;
   std::uint64_t next_work_generation = 1;
+  std::size_t macro_depth = 0;
   std::vector<Value>* emission_sink = nullptr;
   Upvalue* open_upvalues = nullptr;
   std::deque<Upvalue> upvalue_pool;
@@ -62,6 +76,7 @@ struct VM {
   std::unordered_map<std::string, SymbolId> symbol_ids;
   std::unordered_map<SymbolId, Value> variables;
   std::unordered_map<SymbolId, Function> functions;
+  std::unordered_map<SymbolId, CtorInfo> ctor_infos;
   std::unordered_set<SymbolId> ctors;
   RadixTree<Function> wrap_escapes;
   RadixTree<ReadingHandler> read_escapes;
@@ -81,6 +96,8 @@ struct VM {
   std::optional<SymbolId> set_symbol;
   std::optional<SymbolId> match_symbol;
   std::optional<SymbolId> any_symbol;
+  std::optional<SymbolId> type_symbol;
+  std::optional<SymbolId> at_symbol;
 
   explicit VM(std::string source);
 
@@ -92,6 +109,9 @@ struct VM {
   bool define_function(std::string_view name, Function function, bool redefine = true);
   std::optional<SymbolId> define_ctor(std::string_view name);
   std::optional<SymbolId> ctor_symbol(std::string_view name) const;
+  bool define_constructor(std::string_view name, CtorInfo info);
+  void set_ctor_info(SymbolId symbol, CtorInfo info);
+  const CtorInfo* ctor_info(SymbolId symbol) const;
   bool is_special_operator(SymbolId symbol) const;
 
   void mark_roots(Heap& target) const;

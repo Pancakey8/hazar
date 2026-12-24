@@ -1,0 +1,14 @@
+::
+emit(and(true))
+emit(and(true, false, true))
+emit(or(false))
+emit(or(false, true, false))
+let panda = 5
+let stands = 6
+emit(panda)
+emit(stands)
+emit(panda+stands)
+emit(panda	+	stands)
+emit(true and false)
+emit(true	or	false)
+::

@@ -44,6 +44,7 @@ using NativeFunction = std::function<Result(
 struct UserFunction {
   Closure* body = nullptr;
   std::vector<SymbolId> parameters;
+  std::optional<SymbolId> rest;
 };
 
 namespace vm {

@@ -1,0 +1,6 @@
+::
+fun required(a, b, ..rest) {}
+fun optional(a, b?, ..rest) {}
+fun unnamed(a, ..) {}
+fun only_rest(..) {}
+::

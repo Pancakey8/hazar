@@ -1,0 +1,4 @@
+::
+type Node(value: int, next?: Node)
+Node(1, 2)
+::

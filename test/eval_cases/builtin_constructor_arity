@@ -1,0 +1,4 @@
+::
+emit(error().message)
+emit(warn("a", "b").message)
+::

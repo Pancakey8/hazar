@@ -107,6 +107,50 @@ bool run_declare_over_test() {
   return true;
 }
 
+bool run_runtime_type_macro_test() {
+  hazar::VM vm{"\\make_type()"};
+  hazar::Function make_type;
+  make_type.lower = 0;
+  make_type.upper = 0;
+  make_type.is_macro = true;
+  make_type.implementation = hazar::NativeFunction(
+      [](hazar::VM& vm, std::span<hazar::Value>, std::vector<hazar::Value>& emissions,
+         hazar::SourceLocation call_site) -> hazar::Result {
+        const hazar::SymbolId type_symbol = vm.type_symbol ? *vm.type_symbol : vm.intern("type");
+        const hazar::SymbolId array_symbol =
+            vm.array_symbol ? *vm.array_symbol : vm.intern("array");
+        const hazar::SymbolId constructor = vm.intern("T");
+        const hazar::SymbolId field = vm.intern("a");
+        const hazar::SymbolId hint = vm.intern("int");
+        const std::array<hazar::Value, 2> descriptor_fields{hazar::Value::from_symbol(field),
+                                                            hazar::Value::from_symbol(hint)};
+        const hazar::Value descriptor = vm.make_object(array_symbol, descriptor_fields, call_site);
+        hazar::GCRoot descriptor_root(vm.heap, descriptor);
+        const std::array<hazar::Value, 1> required_fields{descriptor};
+        const hazar::Value required = vm.make_object(array_symbol, required_fields, call_site);
+        hazar::GCRoot required_root(vm.heap, required);
+        const hazar::Value optional = vm.make_object(array_symbol, {}, call_site);
+        hazar::GCRoot optional_root(vm.heap, optional);
+        const std::array<hazar::Value, 4> type_fields{hazar::Value::from_symbol(constructor),
+                                                      required, optional, hazar::Value::nil()};
+        emissions.push_back(vm.make_object(type_symbol, type_fields, call_site));
+        return hazar::Result::normal();
+      });
+  if (!vm.define_function("make_type", std::move(make_type))) {
+    return false;
+  }
+  const std::string expected = "\\error(\"type: definitions must be top level\")\n";
+  const std::string actual = run(vm);
+  if (actual != expected) {
+    report("runtime type macro", expected, actual);
+    return false;
+  }
+  if (vm.ctor_symbol("T").has_value()) {
+    return false;
+  }
+  return true;
+}
+
 bool run_any_gensym_test() {
   hazar::VM vm{"\\any()\\any()"};
   std::vector<hazar::Value> ast;
@@ -130,7 +174,7 @@ int main() {
   std::size_t passed = 0;
   std::size_t failed = 0;
   for (const auto& test : {run_quote_macro_test, run_function_capture_test, run_declare_over_test,
-                           run_any_gensym_test}) {
+                           run_runtime_type_macro_test, run_any_gensym_test}) {
     if (test()) {
       ++passed;
     } else {

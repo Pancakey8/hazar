@@ -1,0 +1,7 @@
+::
+type Node(value: int, next?: Node)
+let n = Node(3)
+let m = Node(4, n)
+emit(m.value)
+emit(m.next.value)
+::

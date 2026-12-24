@@ -44,6 +44,7 @@ public:
   bool parse_comment();
   bool parse_let_statement(VM& vm, std::vector<Value>& emissions);
   bool parse_fun_statement(VM& vm, std::vector<Value>& emissions);
+  bool parse_type_statement(VM& vm, std::vector<Value>& emissions);
   bool parse_assignment_statement(VM& vm, std::vector<Value>& emissions);
   bool parse_emit_statement(VM& vm, std::vector<Value>& emissions);
   bool parse_throw_statement(VM& vm, std::vector<Value>& emissions);
@@ -82,6 +83,12 @@ private:
   bool handler_failed_flag = false;
   std::optional<std::size_t> active_escape_start;
   std::optional<ReadFailure> failure;
+  std::optional<std::string> wrap_closing;
+  std::size_t body_depth = 0;
+
+  bool parse_expression_impl(VM& vm, std::vector<Value>& parsed, bool allow_trailing_body,
+                             int min_precedence, bool stop_at_closing);
+  bool parse_primary_expression(VM& vm, std::vector<Value>& parsed, bool allow_trailing_body);
 
   struct StatementStart {
     std::size_t length;

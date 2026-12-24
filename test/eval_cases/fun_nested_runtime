@@ -1,6 +1,6 @@
 ::
 fun outer() {
-  defun(inner, array(), array(), block())
+  defun(inner, array(), array(), nil, block())
 }
 outer()
 ::
