@@ -11,7 +11,6 @@ set(HAZAR_CORE_SOURCES
     src/vm.cpp
     src/vm/builtins.cpp
     src/vm/eval.cpp
-    src/reader.cpp
     src/cst.cpp
 )
 

@@ -1,4 +1,3 @@
-#include <hazar/reader.hpp>
 #include <hazar/value.hpp>
 #include <hazar/vm.hpp>
 #include <hazar/vm/eval.hpp>
@@ -54,9 +53,9 @@ int main(int argc, char** argv) {
   }
   hazar::VM vm(std::move(input));
   std::vector<hazar::Value> ast;
-  vm.reader.read(vm, ast);
+  vm.read(ast);
   std::vector<hazar::Value> emissions;
   (void)hazar::vm::eval::evaluate(vm, ast, emissions);
-  hazar::pretty_print(emissions, vm.symbols(), std::cout, show_locations, vm.reader.source_text());
+  hazar::pretty_print(emissions, vm.symbols(), std::cout, show_locations, vm.source_text());
   return 0;
 }

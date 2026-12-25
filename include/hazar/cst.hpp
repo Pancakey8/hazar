@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+#include <hazar/value.hpp>
+
 namespace hazar {
 
 struct VM;
@@ -137,6 +139,8 @@ public:
 private:
   std::string source;
 };
+
+void lower_to_values(const Cst& cst, VM& vm, std::vector<Value>& emissions);
 
 const char* node_kind_name(NodeKind kind);
 

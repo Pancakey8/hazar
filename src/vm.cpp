@@ -1,16 +1,25 @@
 #include <hazar/vm.hpp>
 
+#include <hazar/cst.hpp>
 #include <hazar/vm/builtins.hpp>
 
 #include <utility>
 
 namespace hazar {
 
-VM::VM(std::string source) : reader(std::move(source)) {
+VM::VM(std::string source_text) : source(std::move(source_text)) {
   heap.set_root_marker([this](Heap& target) { mark_roots(target); });
   push_frame(std::nullopt, 0);
   vm::builtins::register_builtins(*this);
 }
+
+void VM::read(std::vector<Value>& emissions) {
+  cst::Reader reader(source);
+  const cst::Cst cst = reader.read(*this);
+  cst::lower_to_values(cst, *this, emissions);
+}
+
+std::string_view VM::source_text() const { return source; }
 
 SymbolId VM::intern(std::string_view name) {
   std::string key(name);

@@ -154,7 +154,7 @@ void test_stress_eval(const std::filesystem::path& cases_dir) {
     hazar::VM vm{std::string(input)};
     vm.heap.set_gc_threshold(1);
     std::vector<hazar::Value> ast;
-    vm.reader.read(vm, ast);
+    vm.read(ast);
     std::vector<hazar::Value> emissions;
     (void)hazar::vm::eval::evaluate(vm, ast, emissions);
     std::ostringstream actual;
@@ -195,7 +195,7 @@ void test_stress_reader(const std::filesystem::path& cases_dir) {
     hazar::VM vm{std::string(input)};
     vm.heap.set_gc_threshold(1);
     std::vector<hazar::Value> emissions;
-    vm.reader.read(vm, emissions);
+    vm.read(emissions);
     std::ostringstream actual;
     hazar::pretty_print(emissions, vm.symbols(), actual);
     if (actual.str() != expected) {

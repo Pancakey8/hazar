@@ -15,7 +15,7 @@ namespace {
 
 std::string run(hazar::VM& vm) {
   std::vector<hazar::Value> ast;
-  vm.reader.read(vm, ast);
+  vm.read(ast);
   std::vector<hazar::Value> emissions;
   (void)hazar::vm::eval::evaluate(vm, ast, emissions);
   std::ostringstream output;
@@ -154,7 +154,7 @@ bool run_runtime_type_macro_test() {
 bool run_any_gensym_test() {
   hazar::VM vm{"\\any()\\any()"};
   std::vector<hazar::Value> ast;
-  vm.reader.read(vm, ast);
+  vm.read(ast);
   std::vector<hazar::Value> emissions;
   (void)hazar::vm::eval::evaluate(vm, ast, emissions);
   if (emissions.size() != 2 || !emissions[0].is_symbol() || !emissions[1].is_symbol()) {

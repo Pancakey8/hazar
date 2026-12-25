@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
     const std::string expected = read_file(expected_path);
     hazar::VM vm{std::string(input)};
     std::vector<hazar::Value> ast;
-    vm.reader.read(vm, ast);
+    vm.read(ast);
     std::vector<hazar::Value> emissions;
     (void)hazar::vm::eval::evaluate(vm, ast, emissions);
     std::ostringstream actual;

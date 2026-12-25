@@ -3031,7 +3031,7 @@ bool Parser::parse_type_statement(VM& vm, std::uint32_t& node, Value* out,
   const std::size_t list_end = position;
   std::vector<std::string> field_names;
   for (const TypeFieldInfo& field : required) {
-    if (!field.unnamed) {
+    if (!field.rest && !field.unnamed) {
       field_names.push_back(field.name);
     }
   }
@@ -3516,6 +3516,1010 @@ bool Parser::parse_statement(VM& vm, std::uint32_t& node, Value* out,
 
 namespace hazar {
 namespace cst {
+namespace {
+
+SourceLocation make_location(const Node& node) {
+  const std::uint32_t start = node.span.start;
+  const std::uint32_t end = node.span.end >= start ? node.span.end : start;
+  SourceLocation location;
+  location.source_id = 0;
+  location.start = start > static_cast<std::uint32_t>(std::numeric_limits<std::uint32_t>::max())
+                       ? std::numeric_limits<std::uint32_t>::max()
+                       : start;
+  const std::uint32_t offset = end - start;
+  location.offset = offset > static_cast<std::uint32_t>(std::numeric_limits<std::uint16_t>::max())
+                        ? std::numeric_limits<std::uint16_t>::max()
+                        : static_cast<std::uint16_t>(offset);
+  return location;
+}
+
+std::string node_message(const Cst& cst, const Node& node) {
+  const std::string_view text = cst.text_of(node);
+  if (!text.empty()) {
+    return std::string(text);
+  }
+  const std::string_view name = cst.name_of(node);
+  if (!name.empty()) {
+    return std::string(name);
+  }
+  return "error";
+}
+
+struct Lowerer {
+  const Cst& cst;
+  VM& vm;
+
+  const Node& node(NodeId id) const { return cst.nodes[id]; }
+
+  std::span<const NodeId> children(const Node& n) const {
+    if (n.child_count == 0) {
+      return {};
+    }
+    return std::span<const NodeId>(cst.children.data() + n.first_child, n.child_count);
+  }
+
+  std::span<const NodeId> children(NodeId id) const { return children(node(id)); }
+
+  Value make_ctor(std::string_view name, std::span<const Value> fields, SourceLocation location) {
+    return vm.make_object(vm.intern(name), fields, location);
+  }
+
+  Value make_error(const std::string& message, SourceLocation location) {
+    Value message_value = Value::from_string(vm.heap.allocate_string(message), location);
+    std::array<Value, 1> fields{message_value};
+    return make_ctor("error", fields, location);
+  }
+
+  Value make_warn(const std::string& message, SourceLocation location) {
+    Value message_value = Value::from_string(vm.heap.allocate_string(message), location);
+    std::array<Value, 1> fields{message_value};
+    return make_ctor("warn", fields, location);
+  }
+
+  bool is_statement_node(const Node& n) const {
+    switch (n.kind) {
+    case NodeKind::LET_STATEMENT:
+    case NodeKind::FUNCTION_DECLARATION:
+    case NodeKind::MACRO_DECLARATION:
+    case NodeKind::TYPE_DECLARATION:
+    case NodeKind::ASSIGNMENT_STATEMENT:
+    case NodeKind::EMIT_STATEMENT:
+    case NodeKind::THROW_STATEMENT:
+    case NodeKind::EXIT_STATEMENT:
+    case NodeKind::LABEL_STATEMENT:
+    case NodeKind::EXPRESSION_STATEMENT:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  void lower_document(std::vector<Value>& emissions) {
+    if (cst.root == no_node || cst.root >= cst.nodes.size()) {
+      return;
+    }
+    lower_content_children(children(cst.root), emissions);
+  }
+
+  void lower_content_children(std::span<const NodeId> ids, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    for (NodeId id : ids) {
+      lower_content_node(id, emissions);
+    }
+  }
+
+  void lower_content_node(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    switch (n.kind) {
+    case NodeKind::PLAIN_TEXT: {
+      emissions.push_back(
+          Value::from_string(vm.heap.allocate_string(cst.text_of(n)), make_location(n)));
+      return;
+    }
+    case NodeKind::LITERAL_BACKSLASH: {
+      emissions.push_back(Value::from_string(vm.heap.allocate_string("\\"), make_location(n)));
+      return;
+    }
+    case NodeKind::COMMENT:
+      return;
+    case NodeKind::STATEMENT_BLOCK:
+      lower_statement_block(id, emissions);
+      return;
+    case NodeKind::EXPRESSION_ESCAPE: {
+      std::vector<Value> values;
+      GCRoot values_root(vm.heap, &values);
+      lower_expression_escape(id, values);
+      emissions.insert(emissions.end(), values.begin(), values.end());
+      return;
+    }
+    case NodeKind::ERROR:
+      emissions.push_back(make_error(node_message(cst, n), make_location(n)));
+      return;
+    case NodeKind::WRAPPING_ESCAPE:
+    case NodeKind::INLINE_READER_ESCAPE:
+    case NodeKind::BLOCK_READER_ESCAPE:
+      lower_escape_node(id, emissions);
+      return;
+    default:
+      if (is_statement_node(n)) {
+        std::vector<Value> statement_values;
+        GCRoot statement_values_root(vm.heap, &statement_values);
+        lower_statement(id, statement_values);
+        emissions.insert(emissions.end(), statement_values.begin(), statement_values.end());
+        return;
+      }
+      lower_value_node(id, emissions);
+      return;
+    }
+  }
+
+  void lower_statement_block(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    std::vector<Value> contents;
+    GCRoot contents_root(vm.heap, &contents);
+    const bool quiet = (n.flags & flags::QUIET) != 0;
+
+    for (NodeId child : children(n)) {
+      const Node& c = node(child);
+      if (c.kind == NodeKind::STATEMENT_MARKER) {
+        for (NodeId flag_id : children(c)) {
+          const Node& flag = node(flag_id);
+          if (flag.kind != NodeKind::STATEMENT_FLAG) {
+            continue;
+          }
+          if ((flag.flags & flags::DIAGNOSTIC) != 0) {
+            std::string message = "Unused flag: ";
+            message.append(cst.name_of(flag));
+            contents.push_back(make_warn(message, make_location(n)));
+          }
+        }
+        continue;
+      }
+      if (c.kind == NodeKind::ERROR) {
+        std::string message = node_message(cst, c);
+        emissions.push_back(make_error(message, make_location(c)));
+        return;
+      }
+      if (!is_statement_node(c)) {
+        continue;
+      }
+      std::vector<Value> statement_values;
+      GCRoot statement_values_root(vm.heap, &statement_values);
+      lower_statement(child, statement_values);
+      std::vector<Value> values;
+      std::vector<Value> diagnostics;
+      GCRoot values_root(vm.heap, &values);
+      GCRoot diagnostics_root(vm.heap, &diagnostics);
+      split_statement_emissions(statement_values, values, diagnostics);
+      contents.insert(contents.end(), diagnostics.begin(), diagnostics.end());
+      contents.insert(contents.end(), values.begin(), values.end());
+    }
+
+    if (contents.empty()) {
+      return;
+    }
+    Value block =
+        make_ctor("do", std::span<const Value>(contents.data(), contents.size()), make_location(n));
+    if (quiet) {
+      std::array<Value, 1> wrapped{block};
+      block = make_ctor("quiet", wrapped, make_location(n));
+    }
+    emissions.push_back(block);
+  }
+
+  void split_statement_emissions(const std::vector<Value>& emissions, std::vector<Value>& values,
+                                 std::vector<Value>& diagnostics) {
+    std::size_t split = emissions.size();
+    while (split > 0) {
+      const Value& value = emissions[split - 1];
+      if (!value.is_object() || value.object == nullptr) {
+        break;
+      }
+      const SymbolId ctor = value.object->ctor_symbol;
+      const bool is_diag = (vm.error_symbol && ctor == *vm.error_symbol) ||
+                           (vm.warn_symbol && ctor == *vm.warn_symbol);
+      if (!is_diag) {
+        break;
+      }
+      --split;
+    }
+    values.assign(emissions.begin(), emissions.begin() + static_cast<std::ptrdiff_t>(split));
+    diagnostics.assign(emissions.begin() + static_cast<std::ptrdiff_t>(split), emissions.end());
+  }
+
+  void lower_statement(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    switch (n.kind) {
+    case NodeKind::LET_STATEMENT:
+      lower_let_statement(id, emissions);
+      return;
+    case NodeKind::ASSIGNMENT_STATEMENT:
+      lower_assignment_statement(id, emissions);
+      return;
+    case NodeKind::EMIT_STATEMENT:
+      lower_emit_statement(id, emissions);
+      return;
+    case NodeKind::THROW_STATEMENT:
+      lower_throw_statement(id, emissions);
+      return;
+    case NodeKind::EXIT_STATEMENT:
+      lower_exit_statement(id, emissions);
+      return;
+    case NodeKind::LABEL_STATEMENT:
+      lower_label_statement(id, emissions);
+      return;
+    case NodeKind::FUNCTION_DECLARATION:
+    case NodeKind::MACRO_DECLARATION:
+      lower_fun_statement(id, emissions);
+      return;
+    case NodeKind::TYPE_DECLARATION:
+      lower_type_statement(id, emissions);
+      return;
+    case NodeKind::EXPRESSION_STATEMENT: {
+      for (NodeId child : children(n)) {
+        lower_expression(child, emissions);
+      }
+      return;
+    }
+    case NodeKind::ERROR:
+      emissions.push_back(make_error(node_message(cst, n), make_location(n)));
+      return;
+    default:
+      return;
+    }
+  }
+
+  void lower_let_statement(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    const auto kids = children(n);
+    if (kids.empty())
+      return;
+    std::vector<Value> expr_values;
+    GCRoot expr_values_root(vm.heap, &expr_values);
+    lower_expression(kids[0], expr_values);
+    if (expr_values.empty())
+      expr_values.push_back(Value::nil(make_location(n)));
+    Value expr = expr_values.front();
+    std::array<Value, 2> fields{Value::from_symbol(vm.intern(cst.name_of(n)), make_location(n)),
+                                expr};
+    emissions.push_back(make_ctor("let", fields, make_location(n)));
+    emissions.insert(emissions.end(), expr_values.begin() + 1, expr_values.end());
+  }
+
+  void lower_assignment_statement(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    const auto kids = children(n);
+    if (kids.empty())
+      return;
+    std::vector<Value> expr_values;
+    GCRoot expr_values_root(vm.heap, &expr_values);
+    lower_expression(kids[0], expr_values);
+    if (expr_values.empty())
+      expr_values.push_back(Value::nil(make_location(n)));
+    Value expr = expr_values.front();
+    std::array<Value, 2> fields{Value::from_symbol(vm.intern(cst.name_of(n)), make_location(n)),
+                                expr};
+    emissions.push_back(make_ctor("set", fields, make_location(n)));
+    emissions.insert(emissions.end(), expr_values.begin() + 1, expr_values.end());
+  }
+
+  void lower_emit_statement(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    const auto kids = children(n);
+    if (kids.empty())
+      return;
+    std::vector<Value> expr_values;
+    GCRoot expr_values_root(vm.heap, &expr_values);
+    lower_expression(kids[0], expr_values);
+    if (expr_values.empty())
+      expr_values.push_back(Value::nil(make_location(n)));
+    std::array<Value, 1> fields{expr_values.front()};
+    emissions.push_back(make_ctor("emit", fields, make_location(n)));
+    emissions.insert(emissions.end(), expr_values.begin() + 1, expr_values.end());
+  }
+
+  void lower_throw_statement(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    const auto kids = children(n);
+    if (kids.empty())
+      return;
+    std::vector<Value> expr_values;
+    GCRoot expr_values_root(vm.heap, &expr_values);
+    lower_expression(kids[0], expr_values);
+    if (expr_values.empty())
+      expr_values.push_back(Value::nil(make_location(n)));
+    std::array<Value, 1> fields{expr_values.front()};
+    emissions.push_back(make_ctor("throw", fields, make_location(n)));
+    emissions.insert(emissions.end(), expr_values.begin() + 1, expr_values.end());
+  }
+
+  void lower_exit_statement(NodeId id, std::vector<Value>& emissions) {
+    const Node& n = node(id);
+    std::vector<Value> fields;
+    const std::string_view name = cst.name_of(n);
+    if (!name.empty()) {
+      fields.push_back(Value::from_symbol(vm.intern(name), make_location(n)));
+      if ((n.flags & flags::DYNAMIC) != 0)
+        fields.push_back(Value::from_bool(true, make_location(n)));
+    }
+    emissions.push_back(
+        make_ctor("exit", std::span<const Value>(fields.data(), fields.size()), make_location(n)));
+  }
+
+  void lower_label_statement(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    const auto kids = children(n);
+    Value body = make_ctor("block", {}, make_location(n));
+    if (!kids.empty())
+      body = lower_body_node(kids[0]);
+    std::array<Value, 2> fields{Value::from_symbol(vm.intern(cst.name_of(n)), make_location(n)),
+                                body};
+    emissions.push_back(make_ctor("label", fields, make_location(n)));
+  }
+
+  Value lower_body_node(NodeId id) {
+    const Node& n = node(id);
+    const bool raw = n.kind == NodeKind::UNHYGIENIC_BLOCK || (n.flags & flags::RAW) != 0;
+    std::vector<Value> statements;
+    GCRoot statements_root(vm.heap, &statements);
+    lower_block_statements(id, statements);
+    return make_ctor(raw ? "rawblock" : "block",
+                     std::span<const Value>(statements.data(), statements.size()),
+                     make_location(n));
+  }
+
+  void lower_block_statements(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    for (NodeId child : children(id)) {
+      const Node& c = node(child);
+      if (c.kind == NodeKind::COMMENT)
+        continue;
+      if (c.kind == NodeKind::ERROR) {
+        std::string message = node_message(cst, c);
+        emissions.push_back(make_error(message, make_location(c)));
+        return;
+      }
+      if (!is_statement_node(c))
+        continue;
+      std::vector<Value> statement_values;
+      GCRoot statement_values_root(vm.heap, &statement_values);
+      lower_statement(child, statement_values);
+      std::vector<Value> values;
+      std::vector<Value> diagnostics;
+      GCRoot values_root(vm.heap, &values);
+      GCRoot diagnostics_root(vm.heap, &diagnostics);
+      split_statement_emissions(statement_values, values, diagnostics);
+      emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+      emissions.insert(emissions.end(), values.begin(), values.end());
+    }
+  }
+
+  void lower_fun_statement(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    const auto kids = children(n);
+    std::vector<Value> required;
+    std::vector<Value> optional;
+    GCRoot required_root(vm.heap, &required);
+    GCRoot optional_root(vm.heap, &optional);
+    Value rest_value = Value::nil(make_location(n));
+    NodeId body_id = no_node;
+    for (NodeId child : kids) {
+      const Node& c = node(child);
+      if (c.kind == NodeKind::PARAMETER_LIST) {
+        for (NodeId param_id : children(c)) {
+          const Node& param = node(param_id);
+          if (param.kind != NodeKind::PARAMETER)
+            continue;
+          const bool is_rest = (param.flags & flags::REST) != 0;
+          const bool is_optional = (param.flags & flags::OPTIONAL) != 0;
+          if (is_rest) {
+            if ((param.flags & flags::UNNAMED) != 0 || cst.name_of(param).empty())
+              rest_value = Value::from_bool(true, make_location(param));
+            else
+              rest_value = Value::from_symbol(vm.intern(cst.name_of(param)), make_location(param));
+          } else if (is_optional) {
+            optional.push_back(
+                Value::from_symbol(vm.intern(cst.name_of(param)), make_location(param)));
+          } else {
+            required.push_back(
+                Value::from_symbol(vm.intern(cst.name_of(param)), make_location(param)));
+          }
+        }
+      } else if (c.kind == NodeKind::BLOCK || c.kind == NodeKind::UNHYGIENIC_BLOCK) {
+        body_id = child;
+      }
+    }
+    Value required_array = make_ctor(
+        "array", std::span<const Value>(required.data(), required.size()), make_location(n));
+    GCRoot required_array_root(vm.heap, &required_array);
+    Value optional_array = make_ctor(
+        "array", std::span<const Value>(optional.data(), optional.size()), make_location(n));
+    GCRoot optional_array_root(vm.heap, &optional_array);
+    Value body =
+        body_id != no_node ? lower_body_node(body_id) : make_ctor("block", {}, make_location(n));
+    GCRoot body_root(vm.heap, &body);
+    std::array<Value, 5> fields{Value::from_symbol(vm.intern(cst.name_of(n)), make_location(n)),
+                                required_array, optional_array, rest_value, body};
+    const char* ctor = n.kind == NodeKind::MACRO_DECLARATION ? "defmacro" : "defun";
+    emissions.push_back(make_ctor(ctor, fields, make_location(n)));
+  }
+
+  void lower_type_statement(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    std::vector<Value> required;
+    std::vector<Value> optional;
+    GCRoot required_root(vm.heap, &required);
+    GCRoot optional_root(vm.heap, &optional);
+    Value rest_value = Value::nil(make_location(n));
+    for (NodeId child : children(n)) {
+      const Node& c = node(child);
+      if (c.kind != NodeKind::TYPE_FIELD_LIST)
+        continue;
+      for (NodeId field_id : children(c)) {
+        const Node& field = node(field_id);
+        if (field.kind != NodeKind::TYPE_FIELD)
+          continue;
+        const bool is_rest = (field.flags & flags::REST) != 0;
+        const bool is_optional = (field.flags & flags::OPTIONAL) != 0;
+        if (is_rest) {
+          if ((field.flags & flags::UNNAMED) != 0 || cst.name_of(field).empty())
+            rest_value = Value::from_bool(true, make_location(field));
+          else
+            rest_value = Value::from_symbol(vm.intern(cst.name_of(field)), make_location(field));
+          continue;
+        }
+        const std::string_view field_name = cst.name_of(field);
+        const std::string_view hint = cst.text_of(field);
+        Value name_value = Value::from_symbol(vm.intern(field_name), make_location(field));
+        Value hint_value = hint.empty() ? Value::nil(make_location(field))
+                                        : Value::from_symbol(vm.intern(hint), make_location(field));
+        std::array<Value, 2> parts{name_value, hint_value};
+        Value descriptor = make_ctor("array", parts, make_location(field));
+        if (is_optional)
+          optional.push_back(descriptor);
+        else
+          required.push_back(descriptor);
+      }
+    }
+    Value required_array = make_ctor(
+        "array", std::span<const Value>(required.data(), required.size()), make_location(n));
+    GCRoot required_array_root(vm.heap, &required_array);
+    Value optional_array = make_ctor(
+        "array", std::span<const Value>(optional.data(), optional.size()), make_location(n));
+    GCRoot optional_array_root(vm.heap, &optional_array);
+    std::array<Value, 4> fields{Value::from_symbol(vm.intern(cst.name_of(n)), make_location(n)),
+                                required_array, optional_array, rest_value};
+    emissions.push_back(make_ctor("type", fields, make_location(n)));
+  }
+  void lower_expression_escape(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    for (NodeId child : children(n)) {
+      lower_expression(child, emissions);
+    }
+  }
+
+  void lower_escape_node(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    const std::string_view name = cst.name_of(n);
+    if (name.empty()) {
+      for (NodeId child : children(n)) {
+        lower_value_node(child, emissions);
+      }
+      return;
+    }
+    std::vector<Value> fields;
+    std::vector<Value> warnings;
+    GCRoot fields_root(vm.heap, &fields);
+    GCRoot warnings_root(vm.heap, &warnings);
+    for (NodeId child : children(n)) {
+      std::vector<Value> child_values;
+      GCRoot child_values_root(vm.heap, &child_values);
+      lower_value_node(child, child_values);
+      if (child_values.empty()) {
+        continue;
+      }
+      fields.push_back(child_values.front());
+      for (std::size_t i = 1; i < child_values.size(); ++i) {
+        warnings.push_back(child_values[i]);
+      }
+    }
+    emissions.push_back(
+        make_ctor(name, std::span<const Value>(fields.data(), fields.size()), make_location(n)));
+    emissions.insert(emissions.end(), warnings.begin(), warnings.end());
+  }
+
+  void lower_value_node(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    switch (n.kind) {
+    case NodeKind::PLAIN_TEXT:
+      emissions.push_back(
+          Value::from_string(vm.heap.allocate_string(cst.text_of(n)), make_location(n)));
+      return;
+    case NodeKind::LITERAL_BACKSLASH:
+      emissions.push_back(Value::from_string(vm.heap.allocate_string("\\"), make_location(n)));
+      return;
+    case NodeKind::COMMENT:
+      return;
+    case NodeKind::ERROR:
+      emissions.push_back(make_error(node_message(cst, n), make_location(n)));
+      return;
+    case NodeKind::NIL_VALUE:
+      emissions.push_back(Value::nil(make_location(n)));
+      return;
+    case NodeKind::BOOL_VALUE: {
+      const std::string_view text = cst.text_of(n);
+      emissions.push_back(Value::from_bool(text == "true", make_location(n)));
+      return;
+    }
+    case NodeKind::INT_VALUE: {
+      const std::string text(cst.text_of(n));
+      std::int64_t parsed = 0;
+      try {
+        std::size_t index = 0;
+        parsed = std::stoll(text, &index, 10);
+        (void)index;
+      } catch (...) {
+        parsed = 0;
+      }
+      emissions.push_back(Value::from_int(parsed, make_location(n)));
+      return;
+    }
+    case NodeKind::FLOAT_VALUE: {
+      const std::string text(cst.text_of(n));
+      double parsed = 0.0;
+      try {
+        parsed = std::stod(text);
+      } catch (...) {
+        parsed = 0.0;
+      }
+      emissions.push_back(Value::from_float(parsed, make_location(n)));
+      return;
+    }
+    case NodeKind::STRING_VALUE:
+      emissions.push_back(
+          Value::from_string(vm.heap.allocate_string(cst.text_of(n)), make_location(n)));
+      return;
+    case NodeKind::SYMBOL_VALUE: {
+      std::string_view name = cst.name_of(n);
+      if (name.empty())
+        name = cst.text_of(n);
+      emissions.push_back(Value::from_symbol(vm.intern(name), make_location(n)));
+      return;
+    }
+    case NodeKind::ARRAY_VALUE: {
+      std::vector<Value> items;
+      GCRoot items_root(vm.heap, &items);
+      for (NodeId child : children(n)) {
+        lower_value_node(child, items);
+      }
+      Array* array = vm.heap.allocate_array(items.size());
+      for (std::size_t i = 0; i < items.size(); ++i) {
+        array->elements()[i] = items[i];
+      }
+      emissions.push_back(Value::from_array(array, make_location(n)));
+      return;
+    }
+    case NodeKind::CLOSURE_VALUE:
+      return;
+    case NodeKind::EXPRESSION_ESCAPE: {
+      lower_expression_escape(id, emissions);
+      return;
+    }
+    case NodeKind::WRAPPING_ESCAPE:
+    case NodeKind::INLINE_READER_ESCAPE:
+    case NodeKind::BLOCK_READER_ESCAPE:
+      lower_escape_node(id, emissions);
+      return;
+    case NodeKind::STATEMENT_BLOCK:
+      lower_statement_block(id, emissions);
+      return;
+    default:
+      if (is_statement_node(n)) {
+        lower_statement(id, emissions);
+        return;
+      }
+      lower_expression(id, emissions);
+      return;
+    }
+  }
+
+  void lower_expression(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    switch (n.kind) {
+    case NodeKind::VARIABLE_EXPRESSION: {
+      std::string_view name = cst.name_of(n);
+      if (name.empty())
+        name = cst.text_of(n);
+      emissions.push_back(Value::from_symbol(vm.intern(name), make_location(n)));
+      return;
+    }
+    case NodeKind::INT_LITERAL: {
+      const std::string text(cst.text_of(n));
+      std::size_t index = 0;
+      long long parsed = 0;
+      bool overflow = false;
+      try {
+        parsed = std::stoll(text, &index, 10);
+      } catch (const std::out_of_range&) {
+        overflow = true;
+        parsed = text.find('-') != std::string::npos ? std::numeric_limits<long long>::min()
+                                                     : std::numeric_limits<long long>::max();
+      } catch (...) {
+        parsed = 0;
+      }
+      emissions.push_back(Value::from_int(static_cast<std::int64_t>(parsed), make_location(n)));
+      if (overflow) {
+        emissions.push_back(make_warn("integer overflow", make_location(n)));
+      }
+      return;
+    }
+    case NodeKind::FLOAT_LITERAL: {
+      const std::string text(cst.text_of(n));
+      double parsed = 0.0;
+      bool overflow = false;
+      try {
+        parsed = std::stod(text);
+        if (!std::isfinite(parsed))
+          overflow = true;
+      } catch (const std::out_of_range&) {
+        overflow = true;
+        parsed = text.find('-') != std::string::npos ? -std::numeric_limits<double>::infinity()
+                                                     : std::numeric_limits<double>::infinity();
+      } catch (...) {
+        parsed = 0.0;
+      }
+      emissions.push_back(Value::from_float(parsed, make_location(n)));
+      if (overflow) {
+        emissions.push_back(make_warn("float overflow", make_location(n)));
+      }
+      return;
+    }
+    case NodeKind::STRING_LITERAL: {
+      const auto kids = children(n);
+      if (!kids.empty()) {
+        lower_value_node(kids[0], emissions);
+      } else {
+        emissions.push_back(
+            Value::from_string(vm.heap.allocate_string(cst.text_of(n)), make_location(n)));
+      }
+      return;
+    }
+    case NodeKind::NIL_VALUE:
+      emissions.push_back(Value::nil(make_location(n)));
+      return;
+    case NodeKind::BOOL_VALUE: {
+      const std::string_view text = cst.text_of(n);
+      emissions.push_back(Value::from_bool(text == "true", make_location(n)));
+      return;
+    }
+    case NodeKind::GROUPED_EXPRESSION: {
+      for (NodeId child : children(n)) {
+        lower_expression(child, emissions);
+      }
+      return;
+    }
+    case NodeKind::CALL_EXPRESSION:
+      lower_call_expression(id, emissions);
+      return;
+    case NodeKind::BLOCK_EXPRESSION: {
+      std::vector<Value> stmt_values;
+      GCRoot stmt_values_root(vm.heap, &stmt_values);
+      for (NodeId child : children(n)) {
+        const Node& c = node(child);
+        if (is_statement_node(c)) {
+          lower_statement(child, stmt_values);
+        } else {
+          lower_expression(child, stmt_values);
+        }
+      }
+      if (!stmt_values.empty()) {
+        stmt_values.front().source = make_location(n);
+        emissions.insert(emissions.end(), stmt_values.begin(), stmt_values.end());
+      }
+      return;
+    }
+    case NodeKind::BLOCK:
+    case NodeKind::UNHYGIENIC_BLOCK:
+    case NodeKind::TRAILING_BODY: {
+      Value body = lower_body_node(id);
+      emissions.push_back(body);
+      return;
+    }
+    case NodeKind::UNARY_EXPRESSION:
+    case NodeKind::OR_EXPRESSION:
+    case NodeKind::AND_EXPRESSION:
+    case NodeKind::EQUALITY_EXPRESSION:
+    case NodeKind::COMPARISON_EXPRESSION:
+    case NodeKind::ADDITIVE_EXPRESSION:
+    case NodeKind::MULTIPLICATIVE_EXPRESSION:
+      lower_operator_expression(id, emissions);
+      return;
+    case NodeKind::MEMBER_EXPRESSION:
+      lower_member_expression(id, emissions);
+      return;
+    case NodeKind::INDEX_EXPRESSION:
+      lower_index_expression(id, emissions);
+      return;
+    case NodeKind::MATCH_EXPRESSION:
+      lower_match_expression(id, emissions);
+      return;
+    case NodeKind::ERROR:
+      emissions.push_back(make_error(node_message(cst, n), make_location(n)));
+      return;
+    case NodeKind::EXPRESSION_ESCAPE:
+      lower_expression_escape(id, emissions);
+      return;
+    case NodeKind::WRAPPING_ESCAPE:
+    case NodeKind::INLINE_READER_ESCAPE:
+    case NodeKind::BLOCK_READER_ESCAPE:
+      lower_escape_node(id, emissions);
+      return;
+    case NodeKind::COMMENT:
+      return;
+    default:
+      lower_value_node(id, emissions);
+      return;
+    }
+  }
+
+  void lower_call_expression(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    std::vector<Value> args;
+    std::vector<Value> warnings;
+    GCRoot args_root(vm.heap, &args);
+    GCRoot warnings_root(vm.heap, &warnings);
+    for (NodeId child : children(n)) {
+      const Node& c = node(child);
+      if (c.kind == NodeKind::TRAILING_BODY || c.kind == NodeKind::BLOCK ||
+          c.kind == NodeKind::UNHYGIENIC_BLOCK) {
+        args.push_back(lower_body_node(child));
+        continue;
+      }
+      std::vector<Value> expr_values;
+      GCRoot expr_values_root(vm.heap, &expr_values);
+      lower_expression(child, expr_values);
+      if (expr_values.empty()) {
+        args.push_back(Value::nil(make_location(c)));
+      } else {
+        args.push_back(expr_values.front());
+        for (std::size_t i = 1; i < expr_values.size(); ++i)
+          warnings.push_back(expr_values[i]);
+      }
+    }
+    const std::string_view name = cst.name_of(n);
+    emissions.push_back(
+        make_ctor(name, std::span<const Value>(args.data(), args.size()), make_location(n)));
+    emissions.insert(emissions.end(), warnings.begin(), warnings.end());
+  }
+
+  void lower_operator_expression(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    std::string_view op = cst.text_of(n);
+    if (op.empty())
+      op = cst.name_of(n);
+    std::string ctor_name;
+    if (op == "+")
+      ctor_name = "add";
+    else if (op == "-")
+      ctor_name = "sub";
+    else if (op == "*")
+      ctor_name = "mult";
+    else if (op == "/")
+      ctor_name = "div";
+    else if (op == "==")
+      ctor_name = "eq";
+    else if (op == "!=")
+      ctor_name = "neq";
+    else if (op == "<")
+      ctor_name = "less";
+    else if (op == ">")
+      ctor_name = "greater";
+    else if (op == "<=")
+      ctor_name = "less_eq";
+    else if (op == ">=")
+      ctor_name = "greater_eq";
+    else if (op == "and")
+      ctor_name = "and";
+    else if (op == "or")
+      ctor_name = "or";
+    else if (op == "!")
+      ctor_name = "not";
+    else
+      ctor_name = std::string(op);
+
+    std::vector<Value> args;
+    std::vector<Value> warnings;
+    GCRoot args_root(vm.heap, &args);
+    GCRoot warnings_root(vm.heap, &warnings);
+    for (NodeId child : children(n)) {
+      std::vector<Value> expr_values;
+      GCRoot expr_values_root(vm.heap, &expr_values);
+      lower_expression(child, expr_values);
+      if (expr_values.empty()) {
+        args.push_back(Value::nil(make_location(node(child))));
+      } else {
+        args.push_back(expr_values.front());
+        for (std::size_t i = 1; i < expr_values.size(); ++i)
+          warnings.push_back(expr_values[i]);
+      }
+    }
+    emissions.push_back(
+        make_ctor(ctor_name, std::span<const Value>(args.data(), args.size()), make_location(n)));
+    emissions.insert(emissions.end(), warnings.begin(), warnings.end());
+  }
+
+  void lower_member_expression(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    const auto kids = children(n);
+    if (kids.empty())
+      return;
+    std::vector<Value> receiver_values;
+    GCRoot receiver_values_root(vm.heap, &receiver_values);
+    lower_expression(kids[0], receiver_values);
+    if (receiver_values.empty())
+      receiver_values.push_back(Value::nil(make_location(n)));
+    Value receiver = receiver_values.front();
+    std::array<Value, 2> fields{receiver,
+                                Value::from_symbol(vm.intern(cst.name_of(n)), make_location(n))};
+    emissions.push_back(make_ctor("at", fields, make_location(n)));
+    emissions.insert(emissions.end(), receiver_values.begin() + 1, receiver_values.end());
+  }
+
+  void lower_index_expression(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    const auto kids = children(n);
+    if (kids.size() < 2)
+      return;
+    std::vector<Value> receiver_values;
+    GCRoot receiver_values_root(vm.heap, &receiver_values);
+    lower_expression(kids[0], receiver_values);
+    if (receiver_values.empty())
+      receiver_values.push_back(Value::nil(make_location(n)));
+    Value receiver = receiver_values.front();
+    std::vector<Value> trailing;
+    GCRoot trailing_root(vm.heap, &trailing);
+    trailing.insert(trailing.end(), receiver_values.begin() + 1, receiver_values.end());
+
+    std::vector<Value> index_values;
+    GCRoot index_values_root(vm.heap, &index_values);
+    lower_expression(kids[1], index_values);
+    if (index_values.empty())
+      index_values.push_back(Value::nil(make_location(n)));
+    Value index = index_values.front();
+    trailing.insert(trailing.end(), index_values.begin() + 1, index_values.end());
+
+    std::array<Value, 2> fields{receiver, index};
+    emissions.push_back(make_ctor("at", fields, make_location(n)));
+    emissions.insert(emissions.end(), trailing.begin(), trailing.end());
+  }
+
+  Value lower_pattern(NodeId id) {
+    const Node& n = node(id);
+    switch (n.kind) {
+    case NodeKind::BIND_PATTERN: {
+      std::string_view name = cst.name_of(n);
+      if (name.empty())
+        name = cst.text_of(n);
+      if (name == "_") {
+        return make_ctor("any", {}, make_location(n));
+      }
+      return Value::from_symbol(vm.intern(name), make_location(n));
+    }
+    case NodeKind::LITERAL_PATTERN: {
+      const auto kids = children(n);
+      if (!kids.empty()) {
+        std::vector<Value> vals;
+        GCRoot vals_root(vm.heap, &vals);
+        lower_expression(kids[0], vals);
+        if (!vals.empty())
+          return vals.front();
+      }
+      std::string_view text = cst.text_of(n);
+      if (text == "true")
+        return Value::from_bool(true, make_location(n));
+      if (text == "false")
+        return Value::from_bool(false, make_location(n));
+      if (text == "nil")
+        return Value::nil(make_location(n));
+      return Value::from_symbol(vm.intern(text), make_location(n));
+    }
+    case NodeKind::REST_PATTERN: {
+      std::vector<Value> args;
+      GCRoot args_root(vm.heap, &args);
+      const std::string_view name = cst.name_of(n);
+      if (!name.empty()) {
+        args.push_back(Value::from_symbol(vm.intern(name), make_location(n)));
+      } else {
+        for (NodeId child : children(n)) {
+          std::vector<Value> vals;
+          GCRoot vals_root(vm.heap, &vals);
+          lower_expression(child, vals);
+          if (!vals.empty())
+            args.push_back(vals.front());
+        }
+      }
+      return make_ctor("any", std::span<const Value>(args.data(), args.size()), make_location(n));
+    }
+    case NodeKind::CONSTRUCTOR_PATTERN: {
+      std::vector<Value> fields;
+      GCRoot fields_root(vm.heap, &fields);
+      for (NodeId child : children(n)) {
+        fields.push_back(lower_pattern(child));
+      }
+      return make_ctor(cst.name_of(n), std::span<const Value>(fields.data(), fields.size()),
+                       make_location(n));
+    }
+    default: {
+      std::vector<Value> vals;
+      GCRoot vals_root(vm.heap, &vals);
+      lower_expression(id, vals);
+      if (!vals.empty())
+        return vals.front();
+      return Value::nil(make_location(n));
+    }
+    }
+  }
+
+  void lower_match_expression(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    const auto kids = children(n);
+    if (kids.empty())
+      return;
+    std::vector<Value> subject_values;
+    GCRoot subject_values_root(vm.heap, &subject_values);
+    lower_expression(kids[0], subject_values);
+    std::vector<Value> subject_split_values;
+    std::vector<Value> subject_diags;
+    GCRoot subject_split_values_root(vm.heap, &subject_split_values);
+    GCRoot subject_diags_root(vm.heap, &subject_diags);
+    split_statement_emissions(subject_values, subject_split_values, subject_diags);
+    emissions.insert(emissions.end(), subject_diags.begin(), subject_diags.end());
+    Value subject =
+        subject_split_values.empty() ? Value::nil(make_location(n)) : subject_split_values.front();
+    std::vector<Value> fields;
+    GCRoot fields_root(vm.heap, &fields);
+    fields.push_back(subject);
+    for (std::size_t i = 1; i < kids.size(); ++i) {
+      const Node& child = node(kids[i]);
+      if (child.kind == NodeKind::MATCH_BRANCH) {
+        const auto branch_kids = children(kids[i]);
+        if (branch_kids.size() >= 2) {
+          fields.push_back(lower_pattern(branch_kids[0]));
+          Value body = lower_body_node(branch_kids[1]);
+          fields.push_back(body);
+        }
+      }
+    }
+    emissions.push_back(
+        make_ctor("match", std::span<const Value>(fields.data(), fields.size()), make_location(n)));
+  }
+};
+
+}
+
+void lower_to_values(const Cst& cst, VM& vm, std::vector<Value>& emissions) {
+  Lowerer lowerer{cst, vm};
+  lowerer.lower_document(emissions);
+}
 
 Reader::Reader(std::string input) : source(std::move(input)) {}
 

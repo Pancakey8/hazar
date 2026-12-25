@@ -1,1 +1,1 @@
-\error("type: definitions must be top level")
+\do(\defun(\sym(f), \array(), \array(), \nil, \block(\error("type: definitions must be top level"))))

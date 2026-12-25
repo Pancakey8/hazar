@@ -14,7 +14,6 @@
 #include <hazar/function.hpp>
 #include <hazar/radix.hpp>
 #include <hazar/read_context.hpp>
-#include <hazar/reader.hpp>
 #include <hazar/value.hpp>
 
 namespace hazar {
@@ -81,7 +80,7 @@ struct VM {
   std::unordered_set<SymbolId> ctors;
   RadixTree<Function> wrap_escapes;
   RadixTree<ReadingHandler> read_escapes;
-  Reader reader;
+  std::string source;
   ReadContext* read_context = nullptr;
   std::optional<SymbolId> error_symbol;
   std::optional<SymbolId> warn_symbol;
@@ -102,6 +101,9 @@ struct VM {
   std::optional<SymbolId> at_symbol;
 
   explicit VM(std::string source);
+
+  void read(std::vector<Value>& emissions);
+  std::string_view source_text() const;
 
   SymbolId intern(std::string_view name);
   std::string_view symbol_name(SymbolId symbol) const;
