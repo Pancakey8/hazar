@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Hazar Editor</title>
+    <link rel="stylesheet" href="tokens.css" />
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <div class="app" id="app">
+      <header class="topbar">
+        <div class="topbar__identity">
+          <div class="brand" aria-label="Hazar Editor">
+            <span class="brand__mark" aria-hidden="true">H</span>
+            <span class="brand__name">Hazar</span>
+          </div>
+          <span class="topbar__rule" aria-hidden="true"></span>
+          <div class="document">
+            <span class="document__name">untitled.hzr</span>
+            <span class="document__badge">Draft</span>
+          </div>
+        </div>
+        <div class="topbar__spacer"></div>
+        <div class="topbar__controls">
+          <span class="state-chip" title="No language integration yet">
+            <span class="state-chip__dot" aria-hidden="true"></span>
+            <span>Plain text</span>
+          </span>
+          <button
+            id="rail-toggle"
+            class="icon-button"
+            type="button"
+            aria-controls="rail"
+            aria-expanded="true"
+            aria-label="Hide left rail"
+            title="Hide left rail"
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <rect x="2.75" y="3.5" width="14.5" height="13" rx="2" />
+              <path d="M7.25 3.75v12.5" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <aside class="rail" id="rail" aria-label="Document outline">
+        <div class="rail__inner">
+          <div class="rail__header">
+            <span>Outline</span>
+            <span class="rail__count">0</span>
+          </div>
+          <div class="rail__body">
+            <p class="rail__empty">Document structure and regions will appear here.</p>
+          </div>
+        </div>
+      </aside>
+
+      <main class="workspace" id="workspace">
+        <section class="pane pane--authoring" aria-label="Authoring surface">
+          <header class="pane__header">
+            <h2 class="pane__title">Authoring</h2>
+            <span class="pane__meta">plain text · *bold* inline</span>
+          </header>
+          <div class="editor">
+            <div class="editor__gutter" id="gutter" aria-hidden="true"></div>
+            <div class="editor__stage">
+              <div class="editor__backdrop" id="backdrop" aria-hidden="true"></div>
+              <textarea
+                id="editor"
+                class="editor__input"
+                aria-label="Document source"
+                spellcheck="false"
+                autocapitalize="off"
+                autocomplete="off"
+                autocorrect="off"
+                wrap="off"
+              ></textarea>
+            </div>
+          </div>
+        </section>
+
+        <div
+          class="splitter"
+          id="splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize authoring and presentation panes"
+          aria-valuemin="28"
+          aria-valuemax="72"
+          aria-valuenow="50"
+          tabindex="0"
+        >
+          <span class="splitter__grip" aria-hidden="true"></span>
+        </div>
+
+        <section class="pane pane--presentation" aria-label="Presentation surface">
+          <header class="pane__header">
+            <h2 class="pane__title">Presentation</h2>
+            <span class="pane__meta">Frozen demo · not linked</span>
+          </header>
+          <div class="sheet-viewport">
+            <article class="sheet" aria-label="Demonstration preview">
+              <p class="sheet__kicker">Hazar Editor · Demonstration sheet</p>
+              <h1 class="sheet__title">Notes on a patient page</h1>
+              <p class="sheet__lede">
+                A document should read as easily as a letter and hold its work as precisely as a
+                notebook.
+              </p>
+              <hr class="sheet__rule" />
+              <div class="sheet__body">
+                <p>
+                  This sheet is a fixed demonstration of the presentation surface. It shows the
+                  measure, pacing, and typographic voice the workspace is being designed around
+                  while the editor and language remain separate for now.
+                </p>
+                <p>
+                  The authoring surface on the left holds plain text. Emphasis wrapped in asterisks
+                  turns bold in place, while the sheet beside it stays still—a reference for the
+                  tone and rhythm of the finished page.
+                </p>
+                <h2>A quiet division of labor</h2>
+                <p>
+                  Authoring stays close to the source. Inspection belongs in the margins and along
+                  the foot of the window. The finished artifact keeps its own generous margins,
+                  uncluttered by controls that are not part of the reading.
+                </p>
+                <blockquote>
+                  “Write the thought. Mark the places where it should act.”
+                </blockquote>
+                <p>
+                  In later passes, this sheet will render the live document and its embedded
+                  results. For now it is a frozen sample, present only to hold the shape of the
+                  publication surface.
+                </p>
+              </div>
+              <p class="sheet__footer">Frozen preview · not connected to the editor</p>
+            </article>
+          </div>
+        </section>
+      </main>
+
+      <footer class="bottom-strip">
+        <div class="bottom-strip__group">
+          <span class="ambient-item" id="cursor-position">Ln 1, Col 1</span>
+          <span class="ambient-item" id="document-stats">1 line · 0 words</span>
+        </div>
+        <div class="bottom-strip__group bottom-strip__group--center">
+          <span class="ambient-item ambient-item--status">Ready</span>
+        </div>
+        <div class="bottom-strip__group bottom-strip__group--end">
+          <button
+            id="diagnostics-toggle"
+            class="diagnostics-toggle"
+            type="button"
+            aria-controls="diagnostics"
+            aria-expanded="false"
+          >
+            <span>Diagnostics</span>
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 6 8 10.5 12.5 6" />
+            </svg>
+          </button>
+        </div>
+      </footer>
+
+      <section
+        class="diagnostics"
+        id="diagnostics"
+        aria-label="Diagnostics"
+        aria-hidden="true"
+        inert
+      >
+        <header class="diagnostics__header">
+          <span class="diagnostics__title">Diagnostics</span>
+          <button
+            id="diagnostics-close"
+            class="icon-button diagnostics__close"
+            type="button"
+            aria-label="Close diagnostics"
+            title="Close diagnostics"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
+        </header>
+        <div class="diagnostics__body">
+          <p>No diagnostics reported. Language checks are not connected yet.</p>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

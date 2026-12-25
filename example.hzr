@@ -1,7 +1,6 @@
 :: quiet
-let st = true
-let e = false
-let store = st or e
+let i = 0
+while(i < 100000) {
+  i = i + 1
+}
 ::
-
-Store is \store

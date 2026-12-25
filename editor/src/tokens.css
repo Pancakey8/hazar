@@ -1,0 +1,117 @@
+:root {
+  color-scheme: light;
+
+  --paper-0: #fdfaf4;
+  --paper-1: #faf5ec;
+  --paper-2: #f5eee2;
+  --paper-3: #efe5d6;
+  --paper-4: #e7dbc9;
+  --paper-5: #dccdb7;
+  --ink-900: #2d251e;
+  --ink-800: #3d3228;
+  --ink-700: #55473a;
+  --ink-600: #6c5c4c;
+  --ink-500: #857562;
+  --ink-400: #a0907c;
+  --ink-300: #b9ab98;
+  --rust-700: #7f3d26;
+  --rust-600: #96492e;
+  --rust-500: #ac5a38;
+  --rust-300: #d8a58d;
+  --rust-100: #f2e1d6;
+  --ochre-500: #a67c3d;
+  --ochre-200: #ecdcb8;
+  --olive-700: #4f5c39;
+  --olive-500: #6d7b52;
+  --olive-200: #dfe5d1;
+  --sky-500: #5c7a86;
+  --white-warm: #fffdf8;
+
+  --color-app: var(--paper-2);
+  --color-topbar: var(--paper-1);
+  --color-rail: var(--paper-3);
+  --color-workspace: var(--paper-2);
+  --color-authoring: var(--paper-1);
+  --color-editor-surface: var(--paper-0);
+  --color-editor-gutter: var(--paper-1);
+  --color-preview-canvas: var(--paper-2);
+  --color-sheet: var(--white-warm);
+  --color-bottom-strip: var(--paper-1);
+  --color-drawer: var(--paper-0);
+  --color-drawer-header: var(--paper-1);
+
+  --color-ink: var(--ink-900);
+  --color-ink-strong: var(--ink-900);
+  --color-ink-soft: var(--ink-700);
+  --color-ink-muted: var(--ink-600);
+  --color-ink-faint: var(--ink-500);
+  --color-ink-ghost: var(--ink-400);
+  --color-editor-text: var(--ink-800);
+  --color-sheet-ink: var(--ink-800);
+  --color-sheet-muted: var(--ink-600);
+
+  --color-line: rgba(72, 56, 40, 0.13);
+  --color-line-strong: rgba(72, 56, 40, 0.23);
+  --color-sheet-line: rgba(72, 56, 40, 0.14);
+  --color-accent: var(--rust-500);
+  --color-accent-strong: var(--rust-700);
+  --color-accent-muted: var(--rust-300);
+  --color-accent-soft: var(--rust-100);
+  --color-accent-wash: rgba(172, 90, 56, 0.08);
+  --color-accent-wash-strong: rgba(172, 90, 56, 0.14);
+  --color-inline-marker: var(--ochre-500);
+  --color-inline-mark: var(--ochre-200);
+  --color-status: var(--olive-700);
+  --color-status-dot: var(--olive-500);
+  --color-status-soft: var(--olive-200);
+  --color-focus: var(--rust-500);
+  --color-selection: rgba(172, 90, 56, 0.24);
+  --color-hover: rgba(72, 56, 40, 0.06);
+  --color-pressed: rgba(72, 56, 40, 0.1);
+  --color-scrollbar-thumb: rgba(109, 92, 76, 0.34);
+  --color-scrollbar-thumb-hover: rgba(109, 92, 76, 0.5);
+  --color-shadow: rgba(66, 46, 27, 0.08);
+  --color-shadow-strong: rgba(66, 46, 27, 0.16);
+  --color-sheet-shadow: rgba(82, 58, 34, 0.16);
+
+  --font-ui: "Avenir Next", "Segoe UI", "Cantarell", "Noto Sans", sans-serif;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", "Palatino", "Book Antiqua", "URW Palladio L", Georgia, serif;
+  --font-mono: "JetBrains Mono", "Iosevka", "Source Code Pro", "DejaVu Sans Mono", "Liberation Mono", ui-monospace, monospace;
+
+  --text-xs: 10.5px;
+  --text-sm: 12px;
+  --text-base: 14px;
+  --text-md: 16px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --radius-sm: 3px;
+  --radius-md: 5px;
+  --radius-lg: 8px;
+  --radius-pill: 999px;
+
+  --topbar-height: 52px;
+  --bottom-height: 30px;
+  --rail-width: 236px;
+  --rail-content-width: 236px;
+  --diagnostics-height: 228px;
+  --splitter-width: 11px;
+
+  --editor-line-height: 28px;
+  --editor-font-size: 14px;
+  --editor-pad-top: 24px;
+  --editor-pad-x: 28px;
+  --editor-pad-bottom: 64px;
+
+  --shadow-sheet: 0 1px 2px var(--color-shadow), 0 24px 52px -34px var(--color-sheet-shadow);
+  --shadow-drawer: 0 -14px 34px -24px var(--color-shadow-strong);
+  --motion-fast: 130ms;
+  --motion-base: 190ms;
+  --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+}
