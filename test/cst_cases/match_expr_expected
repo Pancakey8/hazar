@@ -1,0 +1,11 @@
+DOCUMENT 0..32
+  EXPRESSION_ESCAPE 0..31 text="\\"
+    MATCH_EXPRESSION 1..31 text="match"
+      VARIABLE_EXPRESSION 7..8 name="x" text="x"
+      MATCH_BRANCH 13..29
+        LITERAL_PATTERN 13..14 text="1"
+          INT_LITERAL 13..14 text="1"
+        BLOCK 18..29 text="{}"
+          EXPRESSION_STATEMENT 24..25
+            VARIABLE_EXPRESSION 24..25 name="a" text="a"
+  PLAIN_TEXT 31..32 text="\n"

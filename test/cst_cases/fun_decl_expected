@@ -1,0 +1,2 @@
+DOCUMENT 0..26
+  PLAIN_TEXT 0..26 text="fun add(a, b) {\n  a + b\n}\n"

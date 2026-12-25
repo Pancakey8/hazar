@@ -1,0 +1,2 @@
+DOCUMENT 0..16
+  PLAIN_TEXT 0..16 text="type T(a?, ..b)\n"

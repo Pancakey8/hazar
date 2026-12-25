@@ -646,28 +646,29 @@ Function make_heading_reader(SymbolId ctor_symbol) {
   return make_function(0, 0,
                        [ctor_symbol](VM& vm, std::span<Value>, std::vector<Value>& emissions,
                                      SourceLocation) -> Result {
-                         while (!vm.reader.at_end() &&
-                                (vm.reader.peek() == ' ' || vm.reader.peek() == '\t')) {
-                           vm.reader.advance(1);
+                         ReadContext& context = *vm.read_context;
+                         while (!context.at_end() &&
+                                (context.peek() == ' ' || context.peek() == '\t')) {
+                           context.advance(1);
                          }
                          std::vector<Value> content;
                          std::vector<Value> warnings;
                          GCRoot content_root(vm.heap, &content);
                          GCRoot warnings_root(vm.heap, &warnings);
-                         vm.reader.read_line_contents(vm, content, warnings);
+                         context.read_line_contents(vm, content, warnings);
                          if (content.empty()) {
-                           vm.reader.fail_handler();
+                           context.fail_handler();
                            return Result::normal();
                          }
-                         if (!vm.reader.at_end() && vm.reader.peek() == '\r') {
-                           vm.reader.advance(1);
-                           if (!vm.reader.at_end() && vm.reader.peek() == '\n') {
-                             vm.reader.advance(1);
+                         if (!context.at_end() && context.peek() == '\r') {
+                           context.advance(1);
+                           if (!context.at_end() && context.peek() == '\n') {
+                             context.advance(1);
                            }
-                         } else if (!vm.reader.at_end() && vm.reader.peek() == '\n') {
-                           vm.reader.advance(1);
+                         } else if (!context.at_end() && context.peek() == '\n') {
+                           context.advance(1);
                          }
-                         const SourceLocation location = vm.reader.current_location();
+                         const SourceLocation location = context.current_location();
                          const std::span<const Value> fields(content.data(), content.size());
                          emissions.push_back(vm.make_object(ctor_symbol, fields, location));
                          emissions.insert(emissions.end(), warnings.begin(), warnings.end());

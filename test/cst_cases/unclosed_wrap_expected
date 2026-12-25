@@ -1,0 +1,2 @@
+DOCUMENT 0..10
+  PLAIN_TEXT 0..10 text="*unclosed\n"

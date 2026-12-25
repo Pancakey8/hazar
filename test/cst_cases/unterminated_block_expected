@@ -1,0 +1,8 @@
+DOCUMENT 0..14
+  STATEMENT_BLOCK 0..14
+    STATEMENT_MARKER 0..9 text=":: block\n"
+      STATEMENT_FLAG 3..8 flags=DIAGNOSTIC name="block" text="block"
+    EXPRESSION_STATEMENT 9..13
+      VARIABLE_EXPRESSION 9..13 name="expr" text="expr"
+DIAGNOSTIC WARNING 0..9 "Unused flag: block"
+DIAGNOSTIC ERROR 0..14 "unterminated statement block"

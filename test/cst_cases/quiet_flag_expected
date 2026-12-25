@@ -1,0 +1,9 @@
+DOCUMENT 0..20
+  STATEMENT_BLOCK 0..20 flags=QUIET
+    STATEMENT_MARKER 0..15 text=":: quiet block\n"
+      STATEMENT_FLAG 3..8 name="quiet" text="quiet"
+      STATEMENT_FLAG 9..14 flags=DIAGNOSTIC name="block" text="block"
+    EXPRESSION_STATEMENT 15..16
+      VARIABLE_EXPRESSION 15..16 name="x" text="x"
+    STATEMENT_MARKER 17..20 text="::\n"
+DIAGNOSTIC WARNING 0..15 "Unused flag: block"

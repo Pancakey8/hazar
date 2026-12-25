@@ -1,0 +1,4 @@
+DOCUMENT 0..7
+  WRAPPING_ESCAPE 0..6 name="bold" text="*"
+    PLAIN_TEXT 1..5 text="bold"
+  PLAIN_TEXT 6..7 text="\n"

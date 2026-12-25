@@ -1,0 +1,2 @@
+DOCUMENT 0..19
+  PLAIN_TEXT 0..19 text="macro m(x) {\n  x\n}\n"

@@ -1,0 +1,8 @@
+DOCUMENT 0..22
+  STATEMENT_BLOCK 0..22
+    STATEMENT_MARKER 0..9 text=":: block\n"
+      STATEMENT_FLAG 3..8 flags=DIAGNOSTIC name="block" text="block"
+    LET_STATEMENT 9..18 name="x" text="x"
+      INT_LITERAL 17..18 text="5"
+    STATEMENT_MARKER 19..22 text="::\n"
+DIAGNOSTIC WARNING 0..9 "Unused flag: block"

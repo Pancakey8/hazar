@@ -1,0 +1,7 @@
+DOCUMENT 0..6
+  ERROR 0..1 flags=DIAGNOSTIC text="string: invalid literal"
+  PLAIN_TEXT 1..3 text="\"q"
+  ERROR 3..4 flags=DIAGNOSTIC text="string: invalid literal"
+  PLAIN_TEXT 4..6 text="\"\n"
+DIAGNOSTIC ERROR 0..1 "string: invalid literal"
+DIAGNOSTIC ERROR 3..4 "string: invalid literal"

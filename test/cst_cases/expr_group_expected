@@ -1,0 +1,7 @@
+DOCUMENT 0..9
+  EXPRESSION_ESCAPE 0..8 text="\\"
+    GROUPED_EXPRESSION 1..8 text="()"
+      ADDITIVE_EXPRESSION 2..7 name="+" text="+"
+        INT_LITERAL 2..3 text="1"
+        INT_LITERAL 6..7 text="2"
+  PLAIN_TEXT 8..9 text="\n"

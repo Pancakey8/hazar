@@ -362,6 +362,13 @@ EmissionScope::EmissionScope(VM& vm_ref, std::vector<Value>& emissions)
 
 EmissionScope::~EmissionScope() { vm.emission_sink = previous; }
 
+ReadContextScope::ReadContextScope(VM& target, ReadContext& context)
+    : vm(target), previous(target.read_context) {
+  vm.read_context = &context;
+}
+
+ReadContextScope::~ReadContextScope() { vm.read_context = previous; }
+
 void VM::close_upvalues(std::size_t top) {
   Upvalue** link = &open_upvalues;
   while (*link != nullptr) {

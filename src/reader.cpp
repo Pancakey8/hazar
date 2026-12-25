@@ -78,6 +78,27 @@ struct DepthGuard {
   ~DepthGuard() { --depth; }
 };
 
+struct ReaderContext final : ReadContext {
+  Reader& reader;
+
+  explicit ReaderContext(Reader& value) : reader(value) {}
+
+  bool at_end() const override { return reader.at_end(); }
+  char peek() const override { return reader.peek(); }
+  std::string_view remaining() const override { return reader.remaining(); }
+  bool starts_with(std::string_view text) const override { return reader.starts_with(text); }
+  bool at_beginning_of_line() const override { return reader.at_beginning_of_line(); }
+  void advance(std::size_t count) override { reader.advance(count); }
+  void skip_ws() override { reader.skip_ws(); }
+  void read_line_contents(VM& vm, std::vector<Value>& emissions,
+                          std::vector<Value>& warnings) override {
+    reader.read_line_contents(vm, emissions, warnings);
+  }
+  void fail_handler() override { reader.fail_handler(); }
+  SourceLocation current_location() const override { return reader.current_location(); }
+  std::string_view source_text() const override { return reader.source_text(); }
+};
+
 void split_emissions(const VM& vm, const std::vector<Value>& emitted, std::vector<Value>& values,
                      std::vector<Value>& warnings) {
   std::size_t split = emitted.size();
@@ -96,6 +117,8 @@ Reader::Reader(std::string input) : source(std::move(input)) {}
 
 void Reader::read(VM& vm, std::vector<Value>& emissions) {
   GCRoot emissions_root(vm.heap, &emissions);
+  ReaderContext context(*this);
+  ReadContextScope context_scope(vm, context);
   was_interrupted = false;
   handler_failed_flag = false;
   active_escape_start.reset();

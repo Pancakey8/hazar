@@ -1,0 +1,5 @@
+DOCUMENT 0..10
+  EXPRESSION_ESCAPE 0..9 text="\\"
+    MEMBER_EXPRESSION 1..9 name="prop" text="prop"
+      VARIABLE_EXPRESSION 1..4 name="obj" text="obj"
+  PLAIN_TEXT 9..10 text="\n"

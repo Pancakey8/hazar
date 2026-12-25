@@ -1,10 +1,15 @@
-import { renderInlineDocument } from "./inline.js";
+import { initializeCst, parseDocument } from "./cst.js";
+import { renderAuthoring, renderDocument } from "./render.js";
 
 const INITIAL_DOCUMENT = `Field notes, early morning
 
-A working page for shaping a Hazar document. Surround a phrase with *asterisks* and it turns bold in place, while the source stays plain text underneath.
+A live *CST-backed* page with /italic/ emphasis and unicode — café ✓.
 
-The sheet to the right is a *frozen demonstration* of the presentation surface. Language awareness, live preview, and document indexing arrive in later passes.
+= Session notes
+Plain text stays plain. Surround a phrase with *asterisks* or /slashes/ and the source stays aligned underneath.
+
+== Headings
+Heading lines start with =, ==, or === at the beginning of a line. Malformed marks fall back to safe source text.
 
 Keep what is useful here, and replace the rest.`;
 
@@ -16,15 +21,22 @@ const splitter = document.getElementById("splitter");
 const editor = document.getElementById("editor");
 const gutter = document.getElementById("gutter");
 const backdrop = document.getElementById("backdrop");
+const sheet = document.getElementById("sheet");
+const parserChip = document.getElementById("parser-chip");
+const parserState = document.getElementById("parser-state");
+const parserStatus = document.getElementById("parser-status");
 const cursorPosition = document.getElementById("cursor-position");
 const documentStats = document.getElementById("document-stats");
-const diagnostics = document.getElementById("diagnostics");
+const diagnosticsPanel = document.getElementById("diagnostics");
 const diagnosticsToggle = document.getElementById("diagnostics-toggle");
 const diagnosticsClose = document.getElementById("diagnostics-close");
+const diagnosticsLabel = document.getElementById("diagnostics-label");
+const diagnosticsBody = document.getElementById("diagnostics-body");
 
 let renderedLineCount = 0;
 let activeLineNumber = -1;
 let splitRatio = 0.5;
+let parseRevision = 0;
 
 function rebuildGutter() {
   const lineCount = editor.value.split("\n").length;
@@ -45,10 +57,6 @@ function rebuildGutter() {
   }
 
   gutter.replaceChildren(fragment);
-}
-
-function renderBackdrop() {
-  backdrop.innerHTML = renderInlineDocument(editor.value);
 }
 
 function updateDocumentMetrics() {
@@ -115,16 +123,198 @@ function setRailCollapsed(collapsed) {
 }
 
 function setDiagnosticsOpen(open) {
-  diagnostics.classList.toggle("is-open", open);
-  diagnostics.toggleAttribute("inert", !open);
-  diagnostics.setAttribute("aria-hidden", String(!open));
+  diagnosticsPanel.classList.toggle("is-open", open);
+  diagnosticsPanel.toggleAttribute("inert", !open);
+  diagnosticsPanel.setAttribute("aria-hidden", String(!open));
   diagnosticsToggle.setAttribute("aria-expanded", String(open));
+}
+
+function failureResult(source, message) {
+  return {
+    ok: false,
+    source,
+    root: null,
+    diagnostics: [
+      {
+        severity: "error",
+        start: 0,
+        end: source.length,
+        message,
+      },
+    ],
+    nodeCount: 0,
+    error: message,
+  };
+}
+
+function sourceLocation(source, index) {
+  const bounded = Math.min(Math.max(0, Number.isFinite(index) ? index : 0), source.length);
+  const preceding = source.slice(0, bounded).split("\n");
+  return {
+    line: preceding.length,
+    column: preceding[preceding.length - 1].length + 1,
+  };
+}
+
+function renderDiagnostics(result, source) {
+  const entries =
+    result && Array.isArray(result.diagnostics) ? result.diagnostics : [];
+
+  diagnosticsLabel.textContent =
+    entries.length > 0 ? `Diagnostics (${entries.length})` : "Diagnostics";
+  diagnosticsBody.replaceChildren();
+
+  if (entries.length === 0) {
+    const empty = document.createElement("p");
+    empty.textContent =
+      result && result.ok ? "No diagnostics." : "CST parser unavailable.";
+    diagnosticsBody.append(empty);
+    return;
+  }
+
+  const list = document.createElement("ul");
+  list.className = "diagnostic-list";
+
+  for (const entry of entries) {
+    const severity = entry.severity === "warning" ? "warning" : "error";
+    const location = sourceLocation(source, entry.start);
+    const item = document.createElement("li");
+    item.className = `diagnostic diagnostic--${severity}`;
+
+    const position = document.createElement("span");
+    position.className = "diagnostic__location";
+    position.textContent = `Ln ${location.line}, Col ${location.column}`;
+
+    const label = document.createElement("span");
+    label.className = "diagnostic__severity";
+    label.textContent = severity === "warning" ? "Warning" : "Error";
+
+    const message = document.createElement("span");
+    message.className = "diagnostic__message";
+    message.textContent = String(entry.message ?? "");
+
+    item.append(position, label, message);
+    list.append(item);
+  }
+
+  diagnosticsBody.append(list);
+}
+
+function setParserState(state, detail, tone = "ok") {
+  parserState.textContent = state;
+  parserStatus.textContent = detail;
+  parserChip.classList.toggle("is-error", tone === "error");
+  parserChip.classList.toggle("is-warning", tone === "warning");
+  parserChip.title = detail;
+}
+
+function applyParserResult(result) {
+  const source =
+    result && typeof result.source === "string" ? result.source : editor.value;
+  const diagnosticsList =
+    result && Array.isArray(result.diagnostics) ? result.diagnostics : [];
+
+  try {
+    backdrop.innerHTML = renderAuthoring(result);
+  } catch {
+    backdrop.textContent = source;
+  }
+
+  try {
+    sheet.innerHTML = renderDocument(result);
+  } catch {
+    sheet.innerHTML = renderDocument(failureResult(source, "Render failed"));
+  }
+
+  if (result && result.ok) {
+    const errors = diagnosticsList.filter(
+      (entry) => entry.severity !== "warning",
+    ).length;
+    const warnings = diagnosticsList.length - errors;
+    if (errors > 0) {
+      setParserState(
+        "Errors",
+        `Parsed · ${result.nodeCount} nodes · ${errors} error${errors === 1 ? "" : "s"}`,
+        "error",
+      );
+    } else if (warnings > 0) {
+      setParserState(
+        "Warnings",
+        `Parsed · ${result.nodeCount} nodes · ${warnings} warning${warnings === 1 ? "" : "s"}`,
+        "warning",
+      );
+    } else {
+      setParserState(
+        "Ready",
+        `Parsed · ${result.nodeCount} nodes · no diagnostics`,
+      );
+    }
+  } else {
+    const message =
+      result && typeof result.error === "string" && result.error.length > 0
+        ? result.error
+        : "CST parser unavailable";
+    setParserState("Fallback", `Fallback: ${message}`, "error");
+  }
+
+  renderDiagnostics(result, source);
+}
+
+function renderPendingState() {
+  const source = editor.value;
+  const pending = failureResult(source, "Loading parser");
+  pending.diagnostics = [];
+  backdrop.innerHTML = renderAuthoring(pending);
+  sheet.innerHTML = renderDocument(pending);
+}
+
+async function parseCurrentDocument() {
+  const source = editor.value;
+  const revision = ++parseRevision;
+  let result = null;
+
+  try {
+    result = await parseDocument(source);
+  } catch (error) {
+    const message =
+      error instanceof Error && error.message
+        ? error.message
+        : String(error ?? "unknown error");
+    result = failureResult(source, `CST parser unavailable: ${message}`);
+  }
+
+  if (revision !== parseRevision) {
+    return;
+  }
+
+  applyParserResult(result);
+}
+
+async function bootstrap() {
+  renderPendingState();
+  const initialization = await initializeCst();
+
+  if (!initialization.ok) {
+    if (parseRevision === 0) {
+      applyParserResult(
+        failureResult(
+          editor.value,
+          `CST parser unavailable: ${initialization.error ?? "load failed"}`,
+        ),
+      );
+    }
+    return;
+  }
+
+  if (parseRevision === 0) {
+    await parseCurrentDocument();
+  }
 }
 
 editor.value = INITIAL_DOCUMENT;
 editor.setSelectionRange(0, 0);
 rebuildGutter();
-renderBackdrop();
+renderPendingState();
 updateDocumentMetrics();
 updateCursorPosition();
 syncEditorScroll();
@@ -132,10 +322,10 @@ applySplit(0.5);
 
 editor.addEventListener("input", () => {
   rebuildGutter();
-  renderBackdrop();
   updateDocumentMetrics();
   updateCursorPosition();
   syncEditorScroll();
+  void parseCurrentDocument();
 });
 
 editor.addEventListener("scroll", syncEditorScroll);
@@ -204,7 +394,7 @@ railToggle.addEventListener("click", () => {
 });
 
 diagnosticsToggle.addEventListener("click", () => {
-  setDiagnosticsOpen(!diagnostics.classList.contains("is-open"));
+  setDiagnosticsOpen(!diagnosticsPanel.classList.contains("is-open"));
 });
 
 diagnosticsClose.addEventListener("click", () => {
@@ -213,8 +403,10 @@ diagnosticsClose.addEventListener("click", () => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && diagnostics.classList.contains("is-open")) {
+  if (event.key === "Escape" && diagnosticsPanel.classList.contains("is-open")) {
     setDiagnosticsOpen(false);
     diagnosticsToggle.focus();
   }
 });
+
+void bootstrap();

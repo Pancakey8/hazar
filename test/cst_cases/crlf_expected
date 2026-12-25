@@ -1,0 +1,2 @@
+DOCUMENT 0..14
+  PLAIN_TEXT 0..14 text="line1\r\nline2\r\n"

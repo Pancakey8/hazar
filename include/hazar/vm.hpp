@@ -13,6 +13,7 @@
 
 #include <hazar/function.hpp>
 #include <hazar/radix.hpp>
+#include <hazar/read_context.hpp>
 #include <hazar/reader.hpp>
 #include <hazar/value.hpp>
 
@@ -81,6 +82,7 @@ struct VM {
   RadixTree<Function> wrap_escapes;
   RadixTree<ReadingHandler> read_escapes;
   Reader reader;
+  ReadContext* read_context = nullptr;
   std::optional<SymbolId> error_symbol;
   std::optional<SymbolId> warn_symbol;
   std::optional<SymbolId> let_symbol;

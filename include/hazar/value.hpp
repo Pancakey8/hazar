@@ -100,7 +100,7 @@ struct String {
   std::string_view view() const;
 };
 
-struct Object {
+struct alignas(Value) Object {
   GCHeader header;
   SymbolId ctor_symbol;
   std::uint32_t field_count;
@@ -160,7 +160,7 @@ struct Upvalue {
   void close();
 };
 
-struct Closure {
+struct alignas(Value) Closure {
   GCHeader header;
   std::uint32_t capture_count;
   Buffer* upvalues;
