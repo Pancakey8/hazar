@@ -7,6 +7,7 @@
 #include <new>
 #include <system_error>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 
 namespace hazar {
@@ -794,8 +795,11 @@ void write_location(SourceLocation location, std::string_view source, std::ostre
   out << "]\x1b[0m";
 }
 
+constexpr std::size_t max_pretty_depth = 64;
+
 void write_value(const Value& value, std::span<const std::string> symbol_names, std::ostream& out,
-                 bool show_locations, std::string_view source) {
+                 bool show_locations, std::string_view source,
+                 std::unordered_set<const void*>& path, std::size_t depth) {
   switch (value.type) {
   case ValueType::NIL:
     out << "\\nil";
@@ -831,13 +835,18 @@ void write_value(const Value& value, std::span<const std::string> symbol_names, 
   case ValueType::ARRAY:
     out << "\\array(";
     if (value.array != nullptr) {
-      bool first = true;
-      for (const Value& element : value.array->elements()) {
-        if (!first) {
-          out << ", ";
+      if (depth >= max_pretty_depth || !path.insert(value.array).second) {
+        out << "...";
+      } else {
+        bool first = true;
+        for (const Value& element : value.array->elements()) {
+          if (!first) {
+            out << ", ";
+          }
+          first = false;
+          write_value(element, symbol_names, out, show_locations, source, path, depth + 1);
         }
-        first = false;
-        write_value(element, symbol_names, out, show_locations, source);
+        path.erase(value.array);
       }
     }
     out.put(')');
@@ -854,15 +863,18 @@ void write_value(const Value& value, std::span<const std::string> symbol_names, 
       out << "<unknown:" << value.object->ctor_symbol << '>';
     }
     out.put('(');
-    {
+    if (depth >= max_pretty_depth || !path.insert(value.object).second) {
+      out << "...";
+    } else {
       bool first = true;
       for (const Value& field : value.object->fields()) {
         if (!first) {
           out << ", ";
         }
         first = false;
-        write_value(field, symbol_names, out, show_locations, source);
+        write_value(field, symbol_names, out, show_locations, source, path, depth + 1);
       }
+      path.erase(value.object);
     }
     out.put(')');
     break;
@@ -876,11 +888,12 @@ void write_value(const Value& value, std::span<const std::string> symbol_names, 
 
 void pretty_print(const std::vector<Value>& values, std::span<const std::string> symbol_names,
                   std::ostream& out, bool show_locations, std::string_view source) {
+  std::unordered_set<const void*> path;
   for (std::size_t i = 0; i < values.size(); ++i) {
     if (i > 0) {
       out.put('\n');
     }
-    write_value(values[i], symbol_names, out, show_locations, source);
+    write_value(values[i], symbol_names, out, show_locations, source, path, 0);
   }
   if (!values.empty()) {
     out.put('\n');

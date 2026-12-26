@@ -1,50 +1,35 @@
+import {
+  escapeHtml,
+  isSyntaxContext,
+  leafTokenClass,
+  renderGapTokens,
+} from "./highlight.js";
+
+export { escapeHtml };
+
 export const structureHandlers = {
   bold: {
     authoring: { tag: "b" },
-    document: { tag: "strong" },
   },
   italic: {
     authoring: { tag: "i" },
-    document: { tag: "em" },
   },
   heading1: {
     authoring: { tag: "b", className: "editor__heading" },
-    document: { tag: "h1", inlineTag: "strong" },
   },
   heading2: {
     authoring: { tag: "b", className: "editor__heading" },
-    document: { tag: "h2", inlineTag: "strong" },
   },
   heading3: {
     authoring: { tag: "b", className: "editor__heading" },
-    document: { tag: "h3", inlineTag: "strong" },
   },
 };
 
-const HTML_ESCAPES = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#39;",
-};
-
-export function escapeHtml(text) {
-  return String(text ?? "").replace(
-    /[&<>"']/g,
-    (character) => HTML_ESCAPES[character],
-  );
-}
+const DIAGNOSTIC_FLAG = 1 << 5;
 
 function clamp(value, minimum, maximum) {
   const numeric = Number.isFinite(value) ? value : 0;
   return Math.min(maximum, Math.max(minimum, numeric));
-}
-
-function sourceSlice(source, start, end) {
-  const sliceStart = clamp(start, 0, source.length);
-  const sliceEnd = clamp(end, sliceStart, source.length);
-  return source.slice(sliceStart, sliceEnd);
 }
 
 function positiveChildren(node) {
@@ -74,7 +59,7 @@ function childrenFitRange(source, children, start, end) {
 }
 
 function markerSpan(marker) {
-  return `<span class="inline-marker">${escapeHtml(marker)}</span>`;
+  return `<span class="inline-marker token--marker">${escapeHtml(marker)}</span>`;
 }
 
 function wrapAuthoringTag(entry, content) {
@@ -85,13 +70,6 @@ function wrapAuthoringTag(entry, content) {
     ? ` class="${escapeHtml(entry.className)}"`
     : "";
   return `<${entry.tag}${className}>${content}</${entry.tag}>`;
-}
-
-function wrapDocumentTag(tag, content) {
-  if (!tag) {
-    return content;
-  }
-  return `<${tag}>${content}</${tag}>`;
 }
 
 function markerForNode(node, source, wrapping) {
@@ -113,7 +91,18 @@ function markerForNode(node, source, wrapping) {
   return marker;
 }
 
-function renderRangeAuthoring(source, start, end, children, context) {
+function hasDiagnosticFlag(node) {
+  return Boolean(node && (node.flags & DIAGNOSTIC_FLAG));
+}
+
+function withDiagnosticWrapper(node, html) {
+  if (!hasDiagnosticFlag(node)) {
+    return html;
+  }
+  return `<span class="editor__diagnostic token--diagnostic">${html}</span>`;
+}
+
+function renderPlainRange(source, start, end, children, context) {
   const rangeStart = clamp(start, 0, source.length);
   const rangeEnd = clamp(end, rangeStart, source.length);
   const positive = positiveChildren({ children });
@@ -138,41 +127,101 @@ function renderRangeAuthoring(source, start, end, children, context) {
   return html;
 }
 
+function renderSyntaxRange(source, start, end, node, positive, context) {
+  const rangeStart = clamp(start, 0, source.length);
+  const rangeEnd = clamp(end, rangeStart, source.length);
+  if (!childrenFitRange(source, positive, rangeStart, rangeEnd)) {
+    return escapeHtml(source.slice(rangeStart, rangeEnd));
+  }
+
+  const state = { seenIdentifier: false };
+  let html = "";
+  let cursor = rangeStart;
+  for (const child of positive) {
+    const childStart = clamp(child.start, 0, source.length);
+    const childEnd = clamp(child.end, childStart, source.length);
+    if (childStart > cursor) {
+      html += renderGapTokens(
+        source.slice(cursor, childStart),
+        node.kind,
+        node,
+        state,
+      );
+    }
+    html += renderNodeAuthoring(child, source, context);
+    cursor = childEnd;
+  }
+  if (cursor < rangeEnd) {
+    html += renderGapTokens(
+      source.slice(cursor, rangeEnd),
+      node.kind,
+      node,
+      state,
+    );
+  }
+  return html;
+}
+
 function renderNodeAuthoring(node, source, context) {
   if (!node || typeof node !== "object") {
     return "";
   }
   const start = clamp(node.start, 0, source.length);
   const end = clamp(node.end, start, source.length);
+  const slice = source.slice(start, end);
+  const kind = node.kind;
 
-  if (node.kind === "COMMENT") {
-    return `<span class="editor__comment">${escapeHtml(source.slice(start, end))}</span>`;
+  if (kind === "PLAIN_TEXT") {
+    return escapeHtml(slice);
   }
-  if (node.kind === "ERROR") {
-    return `<span class="editor__diagnostic">${escapeHtml(source.slice(start, end))}</span>`;
+
+  if (kind === "COMMENT") {
+    return `<span class="editor__comment token--comment">${escapeHtml(slice)}</span>`;
+  }
+
+  if (kind === "ERROR") {
+    return `<span class="editor__diagnostic token--diagnostic">${escapeHtml(slice)}</span>`;
+  }
+
+  if (kind === "STATEMENT_MARKER") {
+    const inner = renderPlainRange(
+      source,
+      start,
+      end,
+      positiveChildren(node),
+      context,
+    );
+    return `<span class="editor__marker token--marker">${inner}</span>`;
+  }
+
+  if (kind === "STATEMENT_FLAG") {
+    const diagnostic = hasDiagnosticFlag(node)
+      ? " editor__diagnostic token--diagnostic"
+      : "";
+    return `<span class="token--flag${diagnostic}">${escapeHtml(slice)}</span>`;
   }
 
   if (
-    node.kind === "WRAPPING_ESCAPE" ||
-    node.kind === "INLINE_READER_ESCAPE" ||
-    node.kind === "BLOCK_READER_ESCAPE"
+    kind === "WRAPPING_ESCAPE" ||
+    kind === "INLINE_READER_ESCAPE" ||
+    kind === "BLOCK_READER_ESCAPE"
   ) {
-    const wrapping = node.kind === "WRAPPING_ESCAPE";
+    const wrapping = kind === "WRAPPING_ESCAPE";
     const marker = markerForNode(node, source, wrapping);
     if (marker === null) {
-      return escapeHtml(source.slice(start, end));
+      return escapeHtml(slice);
     }
-    const contentStart = wrapping ? start + marker.length : start + marker.length;
+    const contentStart = start + marker.length;
     const contentEnd = wrapping ? end - marker.length : end;
     const entry = structureHandlers[node.name];
     const entryAuthoring = entry && entry.authoring;
 
     if (entryAuthoring) {
-      const inner = renderRangeAuthoring(
+      const inner = renderPlainRange(
         source,
         contentStart,
         contentEnd,
-        node.children,
+        positiveChildren(node),
         context,
       );
       const styled = wrapAuthoringTag(entryAuthoring, inner);
@@ -187,11 +236,54 @@ function renderNodeAuthoring(node, source, context) {
       : `${markerSpan(marker)}${inner}`;
   }
 
-  const positive = positiveChildren(node);
-  if (positive.length > 0) {
-    return renderRangeAuthoring(source, start, end, positive, context);
+  if (kind === "EXPRESSION_ESCAPE") {
+    const positive = positiveChildren(node);
+    return renderSyntaxRange(source, start, end, node, positive, context);
   }
-  return escapeHtml(source.slice(start, end));
+
+  if (kind === "VARIABLE_EXPRESSION") {
+    let className = "token--identifier";
+    if (slice === "true" || slice === "false" || slice === "nil") {
+      className = "token--atom";
+    } else if (
+      slice === "and" ||
+      slice === "or" ||
+      slice === "match"
+    ) {
+      className = "token--keyword";
+    }
+    const diagnostic = hasDiagnosticFlag(node)
+      ? " editor__diagnostic token--diagnostic"
+      : "";
+    return `<span class="${className}${diagnostic}">${escapeHtml(slice)}</span>`;
+  }
+
+  const leafClass = leafTokenClass(kind);
+  if (leafClass) {
+    const diagnostic = hasDiagnosticFlag(node)
+      ? " editor__diagnostic token--diagnostic"
+      : "";
+    return `<span class="${leafClass}${diagnostic}">${escapeHtml(slice)}</span>`;
+  }
+
+  const positive = positiveChildren(node);
+
+  if (isSyntaxContext(kind)) {
+    const html =
+      positive.length === 0
+        ? renderGapTokens(slice, kind, node, { seenIdentifier: false })
+        : renderSyntaxRange(source, start, end, node, positive, context);
+    return withDiagnosticWrapper(node, html);
+  }
+
+  if (positive.length > 0) {
+    return withDiagnosticWrapper(
+      node,
+      renderPlainRange(source, start, end, positive, context),
+    );
+  }
+
+  return withDiagnosticWrapper(node, escapeHtml(slice));
 }
 
 export function renderAuthoring(result) {
@@ -204,253 +296,5 @@ export function renderAuthoring(result) {
     return renderNodeAuthoring(result.root, source, {});
   } catch {
     return escapeHtml(source);
-  }
-}
-
-function renderInlineRange(source, start, end, children) {
-  const rangeStart = clamp(start, 0, source.length);
-  const rangeEnd = clamp(end, rangeStart, source.length);
-  const positive = positiveChildren({ children });
-  if (!childrenFitRange(source, positive, rangeStart, rangeEnd)) {
-    return escapeHtml(source.slice(rangeStart, rangeEnd));
-  }
-
-  let html = "";
-  let cursor = rangeStart;
-  for (const child of positive) {
-    const childStart = clamp(child.start, 0, source.length);
-    const childEnd = clamp(child.end, childStart, source.length);
-    if (childStart > cursor) {
-      html += escapeHtml(source.slice(cursor, childStart));
-    }
-    html += renderInlineNode(child, source);
-    cursor = childEnd;
-  }
-  if (cursor < rangeEnd) {
-    html += escapeHtml(source.slice(cursor, rangeEnd));
-  }
-  return html;
-}
-
-function renderInlineNode(node, source) {
-  if (!node || typeof node !== "object") {
-    return "";
-  }
-  const start = clamp(node.start, 0, source.length);
-  const end = clamp(node.end, start, source.length);
-
-  if (node.kind === "PLAIN_TEXT") {
-    return escapeHtml(source.slice(start, end));
-  }
-  if (node.kind === "LITERAL_BACKSLASH") {
-    return escapeHtml(
-      typeof node.text === "string" && node.text.length > 0
-        ? node.text
-        : source.slice(start, end),
-    );
-  }
-  if (node.kind === "WRAPPING_ESCAPE") {
-    const marker = markerForNode(node, source, true);
-    const entry = structureHandlers[node.name];
-    if (marker !== null && entry && entry.document && entry.document.tag) {
-      const contentStart = start + marker.length;
-      const contentEnd = end - marker.length;
-      const inner = renderInlineRange(
-        source,
-        contentStart,
-        contentEnd,
-        node.children,
-      );
-      return wrapDocumentTag(entry.document.tag, inner);
-    }
-    return escapeHtml(source.slice(start, end));
-  }
-  if (node.kind === "INLINE_READER_ESCAPE" || node.kind === "BLOCK_READER_ESCAPE") {
-    const marker = markerForNode(node, source, false);
-    const entry = structureHandlers[node.name];
-    if (marker !== null && entry && entry.document && entry.document.tag) {
-      const inlineTag = entry.document.inlineTag || entry.document.tag;
-      const positive = positiveChildren(node);
-      const inner =
-        positive.length > 0
-          ? renderInlineRange(
-              source,
-              positive[0].start,
-              positive[positive.length - 1].end,
-              positive,
-            )
-          : escapeHtml(source.slice(start + marker.length, end));
-      return wrapDocumentTag(inlineTag, inner);
-    }
-    return escapeHtml(source.slice(start, end));
-  }
-  if (node.kind === "COMMENT") {
-    return escapeHtml(source.slice(start, end));
-  }
-  return escapeHtml(source.slice(start, end));
-}
-
-function headingEntry(node) {
-  if (!node || node.kind !== "BLOCK_READER_ESCAPE") {
-    return null;
-  }
-  const entry = structureHandlers[node.name];
-  if (!entry || !entry.document || !entry.document.tag) {
-    return null;
-  }
-  if (!/^h[1-6]$/.test(entry.document.tag)) {
-    return null;
-  }
-  return entry;
-}
-
-function renderHeadingDocument(node, source, entry) {
-  const marker = markerForNode(node, source, false);
-  if (marker === null) {
-    return null;
-  }
-  const positive = positiveChildren(node);
-  if (positive.length === 0) {
-    return null;
-  }
-  const inner = renderInlineRange(
-    source,
-    positive[0].start,
-    positive[positive.length - 1].end,
-    positive,
-  );
-  return wrapDocumentTag(entry.document.tag, inner);
-}
-
-function renderDocumentFallback(source) {
-  return `<div class="sheet__document"><pre class="sheet__fallback">${escapeHtml(source)}</pre></div>`;
-}
-
-export function renderDocument(result) {
-  const source =
-    result && typeof result.source === "string" ? result.source : "";
-  try {
-    if (!result || !result.ok || !result.root) {
-      return renderDocumentFallback(source);
-    }
-
-    const root = result.root;
-    const start = clamp(root.start, 0, source.length);
-    const end = clamp(root.end, start, source.length);
-    const positive = positiveChildren(root);
-    if (!childrenFitRange(source, positive, start, end)) {
-      return renderDocumentFallback(source);
-    }
-
-    const lines = [];
-    let currentLine = "";
-
-    const pushLine = () => {
-      lines.push({ type: "line", html: currentLine });
-      currentLine = "";
-    };
-
-    const appendPlainText = (text) => {
-      let segmentStart = 0;
-      for (let index = 0; index < text.length; index += 1) {
-        const character = text[index];
-        if (character === "\n" || character === "\r") {
-          currentLine += escapeHtml(text.slice(segmentStart, index));
-          pushLine();
-          if (character === "\r" && text[index + 1] === "\n") {
-            index += 1;
-          }
-          segmentStart = index + 1;
-        }
-      }
-      currentLine += escapeHtml(text.slice(segmentStart));
-    };
-
-    let cursor = start;
-    for (const child of positive) {
-      const childStart = clamp(child.start, 0, source.length);
-      const childEnd = clamp(child.end, childStart, source.length);
-      if (childStart > cursor) {
-        appendPlainText(source.slice(cursor, childStart));
-      }
-
-      const entry = headingEntry(child);
-      if (entry) {
-        const headingHtml = renderHeadingDocument(child, source, entry);
-        if (headingHtml !== null) {
-          if (currentLine.length > 0) {
-            pushLine();
-          }
-          lines.push({ type: "block", html: headingHtml });
-          cursor = childEnd;
-          continue;
-        }
-      }
-
-      if (child.kind === "PLAIN_TEXT") {
-        appendPlainText(source.slice(childStart, childEnd));
-      } else if (
-        child.kind === "WRAPPING_ESCAPE" ||
-        child.kind === "LITERAL_BACKSLASH"
-      ) {
-        currentLine += renderInlineNode(child, source);
-      } else if (
-        child.kind === "INLINE_READER_ESCAPE" ||
-        child.kind === "BLOCK_READER_ESCAPE"
-      ) {
-        const entryValue = structureHandlers[child.name];
-        if (
-          child.kind === "INLINE_READER_ESCAPE" &&
-          entryValue &&
-          entryValue.document &&
-          entryValue.document.tag
-        ) {
-          currentLine += renderInlineNode(child, source);
-        } else {
-          appendPlainText(source.slice(childStart, childEnd));
-        }
-      } else {
-        appendPlainText(source.slice(childStart, childEnd));
-      }
-      cursor = childEnd;
-    }
-
-    if (cursor < end) {
-      appendPlainText(source.slice(cursor, end));
-    }
-    if (currentLine.length > 0) {
-      pushLine();
-    }
-
-    let html = "";
-    let paragraph = [];
-    const flushParagraph = () => {
-      if (paragraph.length === 0) {
-        return;
-      }
-      html += `<p>${paragraph.join("<br>")}</p>`;
-      paragraph = [];
-    };
-
-    for (const line of lines) {
-      if (line.type === "block") {
-        flushParagraph();
-        html += line.html;
-        continue;
-      }
-      if (line.html.trim().length === 0) {
-        flushParagraph();
-        continue;
-      }
-      paragraph.push(line.html);
-    }
-    flushParagraph();
-
-    if (html.length === 0) {
-      html = '<p class="sheet__empty">Start writing to shape the document.</p>';
-    }
-    return `<div class="sheet__document">${html}</div>`;
-  } catch {
-    return renderDocumentFallback(source);
   }
 }

@@ -16,6 +16,12 @@ set(HAZAR_CORE_SOURCES
 
 add_library(hazar ${HAZAR_CORE_SOURCES})
 
+target_sources(hazar PRIVATE
+    src/backend.cpp
+    src/backend/html.cpp
+    src/pipeline.cpp
+)
+
 target_include_directories(hazar PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
@@ -169,5 +175,41 @@ if(NOT EMSCRIPTEN)
     add_test(
         NAME cst
         COMMAND cst_tests ${CMAKE_CURRENT_SOURCE_DIR}/test/cst_cases
+    )
+
+    add_executable(backend_tests test/backend.cpp)
+    target_link_libraries(backend_tests PRIVATE hazar)
+    target_compile_features(backend_tests PRIVATE cxx_std_23)
+
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(backend_tests PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+            -Werror
+        )
+    endif()
+
+    add_test(
+        NAME backend
+        COMMAND backend_tests
+    )
+
+    add_executable(pipeline_tests test/pipeline.cpp)
+    target_link_libraries(pipeline_tests PRIVATE hazar)
+    target_compile_features(pipeline_tests PRIVATE cxx_std_23)
+
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(pipeline_tests PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+            -Werror
+        )
+    endif()
+
+    add_test(
+        NAME pipeline
+        COMMAND pipeline_tests
     )
 endif()

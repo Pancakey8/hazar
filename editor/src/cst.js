@@ -21,7 +21,7 @@ async function loadModule() {
   return modulePromise;
 }
 
-function buildByteOffsetMap(source, byteLength) {
+export function buildByteOffsetMap(source, byteLength) {
   const map = new Uint32Array(byteLength + 1);
   let byte = 0;
 
@@ -55,7 +55,7 @@ function buildByteOffsetMap(source, byteLength) {
   return map;
 }
 
-function mapOffset(map, byteOffset, sourceLength) {
+export function mapOffset(map, byteOffset, sourceLength) {
   const index = Math.min(Math.max(0, Math.trunc(byteOffset)), map.length - 1);
   return Math.min(map[index], sourceLength);
 }

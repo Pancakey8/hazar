@@ -57,6 +57,8 @@
   --color-accent-strong: var(--rust-700);
   --color-accent-muted: var(--rust-300);
   --color-accent-soft: var(--rust-100);
+  --color-accent-ink: var(--white-warm);
+  --color-control-disabled: var(--paper-4);
   --color-accent-wash: rgba(172, 90, 56, 0.08);
   --color-accent-wash-strong: rgba(172, 90, 56, 0.14);
   --color-inline-marker: var(--ochre-500);
@@ -73,6 +75,27 @@
   --color-shadow: rgba(66, 46, 27, 0.08);
   --color-shadow-strong: rgba(66, 46, 27, 0.16);
   --color-sheet-shadow: rgba(82, 58, 34, 0.16);
+  --color-token-keyword: var(--rust-700);
+  --color-token-operator: var(--ink-700);
+  --color-token-punctuation: var(--ink-500);
+  --color-token-string: var(--olive-700);
+  --color-token-number: var(--ochre-500);
+  --color-token-atom: var(--sky-500);
+  --color-token-identifier: var(--ink-800);
+  --color-token-callee: var(--rust-600);
+  --color-token-declaration: var(--olive-700);
+  --color-token-comment: var(--ink-400);
+  --color-token-marker: var(--ochre-500);
+  --color-token-escape: var(--rust-500);
+  --color-token-diagnostic: var(--rust-700);
+  --color-value-highlight: rgba(92, 122, 134, 0.14);
+  --color-value-underline: rgba(92, 122, 134, 0.58);
+  --color-value-active: rgba(172, 90, 56, 0.2);
+  --color-value-active-underline: var(--rust-600);
+  --color-value-warning: rgba(166, 124, 61, 0.16);
+  --color-value-warning-underline: var(--ochre-500);
+  --color-value-error: rgba(172, 90, 56, 0.16);
+  --color-value-error-underline: var(--rust-500);
 
   --font-ui: "Avenir Next", "Segoe UI", "Cantarell", "Noto Sans", sans-serif;
   --font-serif: "Iowan Old Style", "Palatino Linotype", "Palatino", "Book Antiqua", "URW Palladio L", Georgia, serif;
