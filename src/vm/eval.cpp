@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -282,9 +283,57 @@ struct TouchScan {
       scopes.pop_back();
       return;
     }
-    if (vm.rawblock_symbol && symbol == *vm.rawblock_symbol) {
+    if (vm.argblock_symbol && symbol == *vm.argblock_symbol) {
+      if (fields.size() < 4) {
+        return;
+      }
+      std::vector<SymbolId> locals;
+      std::function<void(const Value&)> collect = [&](const Value& value) {
+        if (value.is_symbol()) {
+          locals.push_back(value.symbol);
+          return;
+        }
+        if (value.is_array() && value.array != nullptr) {
+          for (const Value& element : value.array->elements()) {
+            if (element.is_symbol()) {
+              locals.push_back(element.symbol);
+            }
+          }
+          return;
+        }
+        if (value.is_object() && value.object != nullptr && vm.array_symbol &&
+            value.object->ctor_symbol == *vm.array_symbol) {
+          for (const Value& field : value.object->fields()) {
+            if (field.is_symbol()) {
+              locals.push_back(field.symbol);
+            }
+          }
+          return;
+        }
+        if (value.is_object() && value.object != nullptr) {
+          const std::span<const Value> nested = value.object->fields();
+          if (nested.size() == 1) {
+            collect(nested[0]);
+          }
+        }
+      };
+      collect(fields[0]);
+      collect(fields[1]);
+      collect(fields[2]);
+      scopes.emplace_back(std::move(locals));
+      scan(fields[3], depth + 1, capture_work);
+      scopes.pop_back();
+      return;
+    }
+    if (vm.quote_symbol && symbol == *vm.quote_symbol) {
       for (const Value& field : fields) {
-        scan(field, depth, false);
+        scan_quoted(field, depth, capture_work);
+      }
+      return;
+    }
+    if (vm.unquote_symbol && symbol == *vm.unquote_symbol) {
+      for (const Value& field : fields) {
+        scan(field, depth, capture_work);
       }
       return;
     }
@@ -327,6 +376,34 @@ struct TouchScan {
     }
   }
 
+  void scan_quoted(const Value& value, std::size_t depth, bool capture_work) {
+    if (value.is_symbol()) {
+      return;
+    }
+    if (value.is_array() && value.array != nullptr) {
+      for (const Value& element : value.array->elements()) {
+        scan_quoted(element, depth, capture_work);
+      }
+      return;
+    }
+    if (!value.is_object() || value.object == nullptr) {
+      return;
+    }
+    const SymbolId symbol = value.object->ctor_symbol;
+    if (vm.quote_symbol && symbol == *vm.quote_symbol) {
+      return;
+    }
+    if (vm.unquote_symbol && symbol == *vm.unquote_symbol) {
+      for (const Value& field : value.object->fields()) {
+        scan(field, depth, capture_work);
+      }
+      return;
+    }
+    for (const Value& field : value.object->fields()) {
+      scan_quoted(field, depth, capture_work);
+    }
+  }
+
   Upvalue* resolve(SymbolId symbol) {
     for (std::size_t f = frame_index + 1; f > 0; --f) {
       if (Binding* found = vm.find_binding_in_frame(f - 1, symbol)) {
@@ -343,15 +420,17 @@ struct TouchScan {
     return vm.capture_closed(symbol, Value::nil(), false);
   }
 
-  Value touch(const Value& block, std::span<const SymbolId> locals) {
+  Value touch(const Value& block, std::span<const SymbolId> locals, std::uint32_t lower = 0,
+              std::uint32_t upper = 0, std::span<const SymbolId> parameters = {},
+              RestKind rest_kind = RestKind::NONE, SymbolId rest_symbol = 0) {
     scopes.emplace_back(locals.begin(), locals.end());
     for (const Value& field : block.object->fields()) {
       scan(field, 0, true);
     }
     scopes.pop_back();
-    Closure* closure =
-        vm.heap.allocate_closure(static_cast<std::uint32_t>(captures.size()),
-                                 static_cast<std::uint32_t>(works.size()), block.object->fields());
+    Closure* closure = vm.heap.allocate_closure(
+        static_cast<std::uint32_t>(captures.size()), static_cast<std::uint32_t>(works.size()),
+        block.object->fields(), lower, upper, parameters, rest_kind, rest_symbol);
     std::span<Upvalue*> slots = closure->captures();
     for (std::size_t i = 0; i < captures.size(); ++i) {
       slots[i] = resolve(captures[i]);
@@ -552,39 +631,121 @@ Evaluation evaluate_block(VM& vm, const Value& node) {
   return result;
 }
 
-Evaluation evaluate_rawblock(VM& vm, const Value& node) {
-  const std::span<Value> fields = node.object->fields();
-  std::vector<Value> last_values;
-  std::vector<Value> diagnostics;
-  GCRoot last_root(vm.heap, &last_values);
-  GCRoot diagnostics_root(vm.heap, &diagnostics);
-  for (const Value& field : fields) {
-    std::vector<Value> result;
-    GCRoot result_root(vm.heap, &result);
-    const Result status = evaluate_value(vm, field, result);
-    if (!status.is_normal()) {
-      Evaluation out;
-      out.status = status;
-      out.values = std::move(result);
-      out.diagnostics = std::move(diagnostics);
-      if (status.is_interrupt()) {
-        GCRoot out_values_root(vm.heap, &out.values);
-        out.error = extract_error(vm, out.values, field.source);
-      }
-      return out;
+bool scan_quote_node(VM& vm, const Value& input, Value& output, bool& changed,
+                     std::vector<Value>& diagnostics, Evaluation& failure) {
+  GCRoot input_root(vm.heap, input);
+  if (input.is_object() && input.object != nullptr) {
+    const SymbolId symbol = input.object->ctor_symbol;
+    const std::span<const Value> fields = input.object->fields();
+    if (vm.quote_symbol && symbol == *vm.quote_symbol) {
+      output = input;
+      changed = false;
+      return true;
     }
-    std::vector<Value> values;
-    std::vector<Value> field_diagnostics;
-    GCRoot values_root(vm.heap, &values);
-    GCRoot field_diagnostics_root(vm.heap, &field_diagnostics);
-    split_emissions(vm, result, values, field_diagnostics);
-    last_values = std::move(values);
-    diagnostics.insert(diagnostics.end(), field_diagnostics.begin(), field_diagnostics.end());
+    if (vm.unquote_symbol && symbol == *vm.unquote_symbol) {
+      if (fields.size() != 1) {
+        failure = make_error(vm, "unquote expects one argument", input.source);
+        return false;
+      }
+      Evaluation evaluated = evaluate_node(vm, fields[0]);
+      diagnostics.insert(diagnostics.end(), evaluated.diagnostics.begin(),
+                         evaluated.diagnostics.end());
+      if (!evaluated.status.is_normal()) {
+        failure.status = evaluated.status;
+        failure.error = evaluated.error;
+        return false;
+      }
+      output = evaluated.values.empty() ? Value::nil(input.source) : evaluated.values.back();
+      changed = true;
+      return true;
+    }
+    std::vector<Value> rebuilt;
+    GCRoot rebuilt_root(vm.heap, &rebuilt);
+    rebuilt.reserve(fields.size());
+    bool any_changed = false;
+    for (const Value& field : fields) {
+      Value scanned = Value::nil(field.source);
+      bool child_changed = false;
+      if (!scan_quote_node(vm, field, scanned, child_changed, diagnostics, failure)) {
+        return false;
+      }
+      any_changed = any_changed || child_changed;
+      rebuilt.push_back(scanned);
+    }
+    if (any_changed) {
+      output = vm.make_object(symbol, rebuilt, input.source);
+      changed = true;
+    } else {
+      output = input;
+      changed = false;
+    }
+    return true;
+  }
+  if (input.is_array() && input.array != nullptr) {
+    Array* array = input.array;
+    GCRoot array_root(vm.heap, &array->header);
+    const std::span<const Value> elements = array->elements();
+    std::vector<Value> rebuilt;
+    GCRoot rebuilt_root(vm.heap, &rebuilt);
+    rebuilt.reserve(elements.size());
+    bool any_changed = false;
+    for (const Value& element : elements) {
+      Value scanned = Value::nil(element.source);
+      bool child_changed = false;
+      if (!scan_quote_node(vm, element, scanned, child_changed, diagnostics, failure)) {
+        return false;
+      }
+      any_changed = any_changed || child_changed;
+      rebuilt.push_back(scanned);
+    }
+    if (!any_changed) {
+      output = input;
+      changed = false;
+      return true;
+    }
+    Array* created = vm.heap.allocate_array(rebuilt.size());
+    GCRoot created_root(vm.heap, &created->header);
+    std::span<Value> slots = created->slots();
+    for (std::size_t i = 0; i < rebuilt.size(); ++i) {
+      slots[i] = rebuilt[i];
+    }
+    created->length = rebuilt.size();
+    output = Value::from_array(created, input.source);
+    changed = true;
+    return true;
+  }
+  output = input;
+  changed = false;
+  return true;
+}
+
+Evaluation evaluate_quote(VM& vm, const Value& node) {
+  const std::span<Value> fields = node.object->fields();
+  if (fields.size() != 1) {
+    return make_error(vm, "quote expects one argument", node.source);
+  }
+  Value result = Value::nil(node.source);
+  GCRoot result_root(vm.heap, &result);
+  std::vector<Value> diagnostics;
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  Evaluation failure;
+  bool changed = false;
+  if (!scan_quote_node(vm, fields[0], result, changed, diagnostics, failure)) {
+    failure.diagnostics = std::move(diagnostics);
+    return failure;
   }
   Evaluation out;
-  out.values = std::move(last_values);
+  out.values.push_back(result);
   out.diagnostics = std::move(diagnostics);
   return out;
+}
+
+Evaluation evaluate_unquote(VM& vm, const Value& node) {
+  const std::span<Value> fields = node.object->fields();
+  if (fields.size() != 1) {
+    return make_error(vm, "unquote expects one argument", node.source);
+  }
+  return evaluate_node(vm, fields[0]);
 }
 
 Evaluation evaluate_emit(VM& vm, const Value& node) {
@@ -711,9 +872,7 @@ Evaluation evaluate_label(VM& vm, const Value& node) {
   const SymbolId name = fields[0].symbol;
   const std::uint64_t work_id = vm.push_work(name);
   Evaluation body;
-  if (is_ctor(fields[1], vm.rawblock_symbol)) {
-    body = evaluate_rawblock(vm, fields[1]);
-  } else if (is_ctor(fields[1], vm.block_symbol)) {
+  if (is_ctor(fields[1], vm.block_symbol)) {
     body = evaluate_block(vm, fields[1]);
     if (body.status.is_normal() && body.values.size() == 1 && body.values[0].is_closure()) {
       std::vector<Value> emitted;
@@ -1119,8 +1278,11 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   if (vm.block_symbol && symbol == *vm.block_symbol) {
     return evaluate_block(vm, value);
   }
-  if (vm.rawblock_symbol && symbol == *vm.rawblock_symbol) {
-    return evaluate_rawblock(vm, value);
+  if (vm.quote_symbol && symbol == *vm.quote_symbol) {
+    return evaluate_quote(vm, value);
+  }
+  if (vm.unquote_symbol && symbol == *vm.unquote_symbol) {
+    return evaluate_unquote(vm, value);
   }
   if (vm.type_symbol && symbol == *vm.type_symbol) {
     return evaluate_type(vm, value);
@@ -1168,7 +1330,7 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
     split_emissions(vm, macro_emissions, macro_values, macro_diagnostics);
     Evaluation result;
     result.diagnostics = std::move(arity_diagnostics);
-    {
+    if (callee.expand_emissions) {
       MacroEvaluationGuard macro_guard(vm);
       for (const Value& macro_value : macro_values) {
         Evaluation expanded = evaluate_node(vm, macro_value);
@@ -1179,6 +1341,8 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
         result.diagnostics.insert(result.diagnostics.end(), expanded.diagnostics.begin(),
                                   expanded.diagnostics.end());
       }
+    } else {
+      result.values = std::move(macro_values);
     }
     result.diagnostics.insert(result.diagnostics.end(), macro_diagnostics.begin(),
                               macro_diagnostics.end());
@@ -1290,12 +1454,14 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
 
 }
 
-Value touch_block(VM& vm, const Value& block, std::span<const SymbolId> locals) {
+Value touch_block(VM& vm, const Value& block, std::span<const SymbolId> locals, std::uint32_t lower,
+                  std::uint32_t upper, std::span<const SymbolId> parameters, RestKind rest_kind,
+                  SymbolId rest_symbol) {
   if (!block.is_object() || block.object == nullptr) {
     return Value::nil(block.source);
   }
   TouchScan scan(vm);
-  return scan.touch(block, locals);
+  return scan.touch(block, locals, lower, upper, parameters, rest_kind, rest_symbol);
 }
 
 bool is_diagnostic(const VM& vm, const Value& value) {
@@ -1396,6 +1562,36 @@ Result invoke_closure(VM& vm, Closure* closure, std::vector<Value>& emissions,
                       SourceLocation location, SymbolId work_symbol) {
   (void)location;
   return invoke_closure_text(vm, closure, emissions, work_symbol, {}, {});
+}
+
+Result invoke_closure_with_args(VM& vm, Closure* closure, std::span<Value> args,
+                                std::vector<Value>& emissions, SourceLocation location,
+                                SymbolId work_symbol) {
+  GCRoot closure_root(vm.heap, &closure->header);
+  std::vector<Value> adjusted(args.begin(), args.end());
+  GCRoot adjusted_root(vm.heap, &adjusted);
+  std::vector<Value> diagnostics;
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  if (adjusted.size() < closure->lower) {
+    while (adjusted.size() < closure->lower) {
+      adjusted.push_back(Value::nil(location));
+    }
+    diagnostics.push_back(make_diagnostic(vm, vm.warn_symbol, "not enough arguments", location));
+  }
+  if (closure->upper != VARIADIC && adjusted.size() > closure->upper) {
+    adjusted.resize(closure->upper);
+    diagnostics.push_back(make_diagnostic(vm, vm.warn_symbol, "too many arguments", location));
+  }
+  std::optional<SymbolId> rest;
+  if (closure->rest_kind == RestKind::NAMED) {
+    rest = closure->rest_symbol;
+  }
+  const Result status = invoke_closure_text(vm, closure, emissions, work_symbol,
+                                            closure->parameter_ids(), adjusted, rest);
+  if (status.is_normal()) {
+    emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+  }
+  return status;
 }
 
 Result invoke_user_function(VM& vm, const UserFunction& function, std::span<Value> args,

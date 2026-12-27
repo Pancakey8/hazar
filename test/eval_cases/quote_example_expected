@@ -1,0 +1,1 @@
+\do(\defun(\sym(x), \array(), \array(), \nil, \block(8)), \quote(\unquote(\add(2, 3))))

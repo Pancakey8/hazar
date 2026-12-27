@@ -1,9 +1,0 @@
-::
-foo: @{
-  foo: @{
-    exit foo
-  }
-  emit 5
-}
-emit 6
-::

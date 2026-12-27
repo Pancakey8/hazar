@@ -1,0 +1,13 @@
+\quote(\add(3, 5))
+" "
+\quote(\unquote(\add(3, 5)))
+" "
+\quote(\add(3, 5))
+" "
+\unquote(3)
+" "
+\unquote(\add(3, 5))
+" "
+\quote(\do())
+" "
+\unquote(\do())

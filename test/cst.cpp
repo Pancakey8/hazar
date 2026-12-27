@@ -79,8 +79,8 @@ void append_flags(std::ostringstream& out, std::uint32_t flags) {
   if ((flags & hazar::cst::flags::DYNAMIC) != 0) {
     append("DYNAMIC");
   }
-  if ((flags & hazar::cst::flags::RAW) != 0) {
-    append("RAW");
+  if ((flags & hazar::cst::flags::ARGUMENT) != 0) {
+    append("ARGUMENT");
   }
   if ((flags & hazar::cst::flags::DIAGNOSTIC) != 0) {
     append("DIAGNOSTIC");

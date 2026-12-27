@@ -1,6 +1,6 @@
 ::
-outer: @{
-  inner: @{
+outer: {
+  inner: {
     exit outer
   }
   emit 9

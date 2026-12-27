@@ -1,0 +1,8 @@
+\id(42)
+\id("hello")
+\id(array(1, 2))
+\len("hello")
+\len("héllo")
+\len("")
+\len(array())
+\len(array(1, 2, 3))

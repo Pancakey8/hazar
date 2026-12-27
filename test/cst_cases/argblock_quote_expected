@@ -1,0 +1,21 @@
+DOCUMENT 0..48
+  EXPRESSION_ESCAPE 0..33 text="\\"
+    CALL_EXPRESSION 1..33 name="call" text="call"
+      INT_LITERAL 6..7 text="1"
+      INT_LITERAL 9..10 text="2"
+      TRAILING_BODY 12..33 flags=ARGUMENT text="{}"
+        PARAMETER_LIST 12..19 text="||"
+          PARAMETER 13..14 name="a" text="a"
+          PARAMETER 16..18 flags=OPTIONAL name="b" text="b?"
+        EXPRESSION_STATEMENT 22..31
+          CALL_EXPRESSION 22..31 name="add" text="add"
+            VARIABLE_EXPRESSION 26..27 name="a" text="a"
+            VARIABLE_EXPRESSION 29..30 name="b" text="b"
+  PLAIN_TEXT 33..34 text=" "
+  QUOTE_EXPRESSION 34..47 text="@"
+    EXPRESSION_STATEMENT 37..45
+      UNQUOTE_EXPRESSION 37..45 text="~"
+        GROUPED_EXPRESSION 38..45 text="()"
+          ADDITIVE_EXPRESSION 39..44 name="+" text="+"
+            INT_LITERAL 39..40 text="3"
+            INT_LITERAL 43..44 text="5"

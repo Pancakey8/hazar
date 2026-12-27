@@ -26,7 +26,7 @@ enum class NodeKind : std::uint16_t {
   STATEMENT_MARKER,
   STATEMENT_FLAG,
   BLOCK,
-  UNHYGIENIC_BLOCK,
+  ARG_BLOCK,
   BLOCK_EXPRESSION,
   ERROR,
   LET_STATEMENT,
@@ -45,6 +45,8 @@ enum class NodeKind : std::uint16_t {
   TYPE_FIELD,
   EXPRESSION_ESCAPE,
   GROUPED_EXPRESSION,
+  QUOTE_EXPRESSION,
+  UNQUOTE_EXPRESSION,
   CALL_EXPRESSION,
   VARIABLE_EXPRESSION,
   MEMBER_EXPRESSION,
@@ -84,9 +86,9 @@ inline constexpr std::uint32_t OPTIONAL = 1u << 0u;
 inline constexpr std::uint32_t REST = 1u << 1u;
 inline constexpr std::uint32_t UNNAMED = 1u << 2u;
 inline constexpr std::uint32_t DYNAMIC = 1u << 3u;
-inline constexpr std::uint32_t RAW = 1u << 4u;
 inline constexpr std::uint32_t DIAGNOSTIC = 1u << 5u;
 inline constexpr std::uint32_t QUIET = 1u << 6u;
+inline constexpr std::uint32_t ARGUMENT = 1u << 7u;
 }
 
 enum class DiagnosticSeverity : std::uint8_t {

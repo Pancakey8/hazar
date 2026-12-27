@@ -1,0 +1,7 @@
+\call(1, 2, |a, b| { add(a, b) })
+\call(4, |a| { mult(a, 3) })
+::
+let f = |a, b?, ..rest| { array(a, b, rest) }
+emit call(1, f)
+emit call(1, 2, 3, 4, f)
+::

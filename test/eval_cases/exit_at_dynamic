@@ -2,11 +2,12 @@
 fun identity(x) {
   x
 }
-old: @{
-  let h = identity { exit @old }
+let h = nil
+old: {
+  h = identity { exit @old }
   exit old
 }
-old: @{
+old: {
   call(h)
   emit 9
 }

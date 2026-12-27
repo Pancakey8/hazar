@@ -1,0 +1,5 @@
+::
+let x = 5
+emit quote(3 + 5)
+emit @{ x }
+::

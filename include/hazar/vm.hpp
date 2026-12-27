@@ -86,7 +86,7 @@ struct VM {
   std::optional<SymbolId> warn_symbol;
   std::optional<SymbolId> let_symbol;
   std::optional<SymbolId> block_symbol;
-  std::optional<SymbolId> rawblock_symbol;
+  std::optional<SymbolId> argblock_symbol;
   std::optional<SymbolId> emit_symbol;
   std::optional<SymbolId> throw_symbol;
   std::optional<SymbolId> exit_symbol;
@@ -99,6 +99,8 @@ struct VM {
   std::optional<SymbolId> any_symbol;
   std::optional<SymbolId> type_symbol;
   std::optional<SymbolId> at_symbol;
+  std::optional<SymbolId> quote_symbol;
+  std::optional<SymbolId> unquote_symbol;
 
   explicit VM(std::string source);
 

@@ -299,6 +299,22 @@ std::span<const WorkCapture> Closure::works() const {
   return std::span<const WorkCapture>(base, static_cast<std::size_t>(work_capture_count));
 }
 
+std::span<SymbolId> Closure::parameter_ids() {
+  if (param_buffer == nullptr) {
+    return {};
+  }
+  auto* base = static_cast<SymbolId*>(param_buffer->data());
+  return std::span<SymbolId>(base, static_cast<std::size_t>(parameter_count));
+}
+
+std::span<const SymbolId> Closure::parameter_ids() const {
+  if (param_buffer == nullptr) {
+    return {};
+  }
+  const auto* base = static_cast<const SymbolId*>(param_buffer->data());
+  return std::span<const SymbolId>(base, static_cast<std::size_t>(parameter_count));
+}
+
 Heap::~Heap() {
   GCHeader* current = head;
   while (current != nullptr) {
@@ -400,6 +416,9 @@ void Heap::mark_header(GCHeader* header_to_mark) {
     if (closure->work_captures != nullptr) {
       mark_header(&closure->work_captures->header);
     }
+    if (closure->param_buffer != nullptr) {
+      mark_header(&closure->param_buffer->header);
+    }
     for (const Value& text_value : closure->text()) {
       mark_value(text_value);
     }
@@ -486,7 +505,9 @@ Buffer* Heap::allocate_buffer(std::size_t size) {
 }
 
 Closure* Heap::allocate_closure(std::uint32_t capture_count, std::uint32_t work_capture_count,
-                                std::span<const Value> text) {
+                                std::span<const Value> text, std::uint32_t lower,
+                                std::uint32_t upper, std::span<const SymbolId> parameter_ids,
+                                RestKind rest_kind, SymbolId rest_symbol) {
   maybe_collect();
   void* storage =
       ::operator new(sizeof(Closure) + sizeof(Value) * static_cast<std::size_t>(text.size()));
@@ -495,7 +516,13 @@ Closure* Heap::allocate_closure(std::uint32_t capture_count, std::uint32_t work_
                                        nullptr,
                                        work_capture_count,
                                        nullptr,
-                                       static_cast<std::uint32_t>(text.size())};
+                                       static_cast<std::uint32_t>(text.size()),
+                                       lower,
+                                       upper,
+                                       static_cast<std::uint32_t>(parameter_ids.size()),
+                                       nullptr,
+                                       rest_kind,
+                                       rest_symbol};
   for (std::size_t i = 0; i < text.size(); ++i) {
     std::construct_at(&result->text()[i], text[i]);
   }
@@ -510,6 +537,13 @@ Closure* Heap::allocate_closure(std::uint32_t capture_count, std::uint32_t work_
   auto* works = static_cast<WorkCapture*>(result->work_captures->data());
   for (std::size_t i = 0; i < work_capture_count; ++i) {
     std::construct_at(&works[i], WorkCapture{});
+  }
+  if (!parameter_ids.empty()) {
+    result->param_buffer = allocate_buffer(sizeof(SymbolId) * parameter_ids.size());
+    auto* slots = static_cast<SymbolId*>(result->param_buffer->data());
+    for (std::size_t i = 0; i < parameter_ids.size(); ++i) {
+      std::construct_at(&slots[i], parameter_ids[i]);
+    }
   }
   return result;
 }

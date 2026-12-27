@@ -67,9 +67,9 @@ bool VM::define_function(std::string_view name, Function function, bool redefine
 
 bool VM::is_special_operator(SymbolId symbol) const {
   const std::initializer_list<std::optional<SymbolId>> specials = {
-      let_symbol,  block_symbol, rawblock_symbol, emit_symbol,  throw_symbol,
-      exit_symbol, label_symbol, array_symbol,    defun_symbol, defmacro_symbol,
-      set_symbol,  match_symbol, type_symbol,     at_symbol,
+      let_symbol,   block_symbol, argblock_symbol, emit_symbol,     throw_symbol, exit_symbol,
+      label_symbol, array_symbol, defun_symbol,    defmacro_symbol, set_symbol,   match_symbol,
+      type_symbol,  at_symbol,    quote_symbol,    unquote_symbol,
   };
   for (const std::optional<SymbolId>& special : specials) {
     if (special && *special == symbol) {

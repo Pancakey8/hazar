@@ -22,11 +22,12 @@ namespace builtins {
 namespace {
 
 Function make_function(std::uint32_t lower, std::uint32_t upper, NativeFunction implementation,
-                       bool is_macro = false) {
+                       bool is_macro = false, bool expand_emissions = true) {
   Function function;
   function.lower = lower;
   function.upper = upper;
   function.is_macro = is_macro;
+  function.expand_emissions = expand_emissions;
   function.implementation = std::move(implementation);
   return function;
 }
@@ -265,15 +266,51 @@ template <FixedString Operation> Function make_arithmetic_function() {
       });
 }
 
+Result id_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                   SourceLocation location) {
+  if (args.size() != 1) {
+    return emit_error(vm, emissions, "id expects one argument", location);
+  }
+  emissions.push_back(args[0]);
+  return Result::normal();
+}
+
+Result len_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                    SourceLocation location) {
+  if (args.size() != 1) {
+    return emit_error(vm, emissions, "len expects one argument", location);
+  }
+  if (args[0].is_string() && args[0].string != nullptr) {
+    const std::string_view text = args[0].string->view();
+    std::int64_t count = 0;
+    for (const char c : text) {
+      if ((static_cast<unsigned char>(c) & 0xC0u) != 0x80u) {
+        ++count;
+      }
+    }
+    emissions.push_back(Value::from_int(count, location));
+    return Result::normal();
+  }
+  if (args[0].is_array() && args[0].array != nullptr) {
+    emissions.push_back(
+        Value::from_int(static_cast<std::int64_t>(args[0].array->length), location));
+    return Result::normal();
+  }
+  return emit_error(vm, emissions, "len expects a string or array", location);
+}
+
 Result call_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
                      SourceLocation location, SymbolId work_symbol) {
-  if (args.size() != 1) {
-    return emit_error(vm, emissions, "call expects one argument", location);
-  }
-  if (!args[0].is_closure() || args[0].closure == nullptr) {
+  if (args.empty()) {
     return emit_error(vm, emissions, "call expects a closure", location);
   }
-  return eval::invoke_closure(vm, args[0].closure, emissions, location, work_symbol);
+  const Value& callee = args.back();
+  if (!callee.is_closure() || callee.closure == nullptr) {
+    return emit_error(vm, emissions, "call expects a closure", location);
+  }
+  const std::span<Value> call_args(args.data(), args.size() - 1);
+  return eval::invoke_closure_with_args(vm, callee.closure, call_args, emissions, location,
+                                        work_symbol);
 }
 
 Result do_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions, SourceLocation) {
@@ -536,6 +573,85 @@ bool has_duplicate(std::span<const SymbolId> symbols) {
   return false;
 }
 
+Result analyze_function_body(VM& vm, const Value& required_value, const Value& optional_value,
+                             const Value& rest_value, const Value& body_value,
+                             std::string_view kind, bool is_macro, std::optional<SymbolId> name,
+                             std::vector<Value>& emissions, SourceLocation location,
+                             Function* function_out, Closure** closure_out) {
+  std::vector<SymbolId> required;
+  std::vector<SymbolId> optional;
+  if (!read_symbol_array(vm, required_value, required)) {
+    std::string message(kind);
+    message.append(" expects an array of required arguments");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (!read_symbol_array(vm, optional_value, optional)) {
+    std::string message(kind);
+    message.append(" expects an array of optional arguments");
+    return emit_error(vm, emissions, message, location);
+  }
+  std::vector<SymbolId> named_parameters = required;
+  named_parameters.insert(named_parameters.end(), optional.begin(), optional.end());
+  std::optional<SymbolId> rest_name;
+  RestKind rest_kind = RestKind::NONE;
+  bool has_rest = false;
+  if (rest_value.is_symbol()) {
+    rest_name = rest_value.symbol;
+    rest_kind = RestKind::NAMED;
+    has_rest = true;
+  } else if (rest_value.is_bool() && rest_value.boolean) {
+    rest_kind = RestKind::UNNAMED;
+    has_rest = true;
+  } else if (!rest_value.is_nil()) {
+    std::string message(kind);
+    message.append(" expects a rest argument descriptor");
+    return emit_error(vm, emissions, message, location);
+  }
+  std::vector<SymbolId> parameters = named_parameters;
+  if (rest_name) {
+    parameters.push_back(*rest_name);
+  }
+  if (has_duplicate(parameters)) {
+    std::string message(kind);
+    message.append(" has duplicate arguments");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (!body_value.is_object() || body_value.object == nullptr || !vm.block_symbol ||
+      body_value.object->ctor_symbol != *vm.block_symbol) {
+    std::string message(kind);
+    message.append(" expects a block body");
+    return emit_error(vm, emissions, message, location);
+  }
+  const std::uint32_t lower = static_cast<std::uint32_t>(required.size());
+  const std::uint32_t upper =
+      has_rest ? VARIADIC : static_cast<std::uint32_t>(named_parameters.size());
+  const Value closure = eval::touch_block(
+      vm, body_value, parameters, function_out == nullptr ? lower : 0,
+      function_out == nullptr ? upper : 0,
+      function_out == nullptr ? std::span<const SymbolId>(named_parameters)
+                              : std::span<const SymbolId>(),
+      function_out == nullptr ? rest_kind : RestKind::NONE, rest_name.value_or(0));
+  if (!closure.is_closure() || closure.closure == nullptr) {
+    std::string message(kind);
+    message.append(" could not form a closure");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (function_out != nullptr) {
+    Function function;
+    function.lower = lower;
+    function.upper = upper;
+    function.is_macro = is_macro;
+    function.implementation = UserFunction{closure.closure, named_parameters, rest_name};
+    if (name) {
+      function.name = *name;
+    }
+    *function_out = std::move(function);
+  } else if (closure_out != nullptr) {
+    *closure_out = closure.closure;
+  }
+  return Result::normal();
+}
+
 Result define_function_macro(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
                              SourceLocation location, bool is_macro) {
   const std::string_view kind = is_macro ? "defmacro" : "defun";
@@ -560,59 +676,14 @@ Result define_function_macro(VM& vm, std::span<Value> args, std::vector<Value>& 
     message.append(vm.symbol_name(name));
     return emit_error(vm, emissions, message, location);
   }
-  std::vector<SymbolId> required;
-  std::vector<SymbolId> optional;
-  if (!read_symbol_array(vm, args[1], required)) {
-    std::string message(kind);
-    message.append(" expects an array of required arguments");
-    return emit_error(vm, emissions, message, location);
-  }
-  if (!read_symbol_array(vm, args[2], optional)) {
-    std::string message(kind);
-    message.append(" expects an array of optional arguments");
-    return emit_error(vm, emissions, message, location);
-  }
-  std::vector<SymbolId> parameters = required;
-  parameters.insert(parameters.end(), optional.begin(), optional.end());
-  std::optional<SymbolId> rest_name;
-  bool has_rest = false;
-  if (args[3].is_symbol()) {
-    rest_name = args[3].symbol;
-    has_rest = true;
-    parameters.push_back(*rest_name);
-  } else if (args[3].is_bool() && args[3].boolean) {
-    has_rest = true;
-  } else if (!args[3].is_nil()) {
-    std::string message(kind);
-    message.append(" expects a rest argument descriptor");
-    return emit_error(vm, emissions, message, location);
-  }
-  if (has_duplicate(parameters)) {
-    std::string message(kind);
-    message.append(" has duplicate arguments");
-    return emit_error(vm, emissions, message, location);
-  }
-  std::vector<SymbolId> named_parameters = required;
-  named_parameters.insert(named_parameters.end(), optional.begin(), optional.end());
-  if (!args[4].is_object() || args[4].object == nullptr || !vm.block_symbol ||
-      args[4].object->ctor_symbol != *vm.block_symbol) {
-    std::string message(kind);
-    message.append(" expects a block body");
-    return emit_error(vm, emissions, message, location);
-  }
-  const Value closure = eval::touch_block(vm, args[4], parameters);
-  if (!closure.is_closure() || closure.closure == nullptr) {
-    std::string message(kind);
-    message.append(" could not form a closure");
-    return emit_error(vm, emissions, message, location);
-  }
   Function function;
-  function.lower = static_cast<std::uint32_t>(required.size());
-  function.upper = has_rest ? VARIADIC : static_cast<std::uint32_t>(named_parameters.size());
-  function.is_macro = is_macro;
-  function.implementation = UserFunction{closure.closure, named_parameters, rest_name};
+  const Result analyzed =
+      analyze_function_body(vm, args[1], args[2], args[3], args[4], kind, is_macro, name, emissions,
+                            location, &function, nullptr);
+  if (!analyzed.is_normal()) {
+    return analyzed;
+  }
   if (vm.call_stack.size() > 1) {
-    function.name = name;
     if (!vm.declare_function(name, std::move(function))) {
       std::string message = "function already defined: ";
       message.append(vm.symbol_name(name));
@@ -630,6 +701,22 @@ Result define_function_macro(VM& vm, std::span<Value> args, std::vector<Value>& 
     message.append(vm.symbol_name(name));
     return emit_error(vm, emissions, message, location);
   }
+  return Result::normal();
+}
+
+Result argblock_macro(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.size() != 4) {
+    return emit_error(vm, emissions, "argblock expects four arguments", location);
+  }
+  Closure* closure = nullptr;
+  const Result analyzed =
+      analyze_function_body(vm, args[0], args[1], args[2], args[3], "argblock", false, std::nullopt,
+                            emissions, location, nullptr, &closure);
+  if (!analyzed.is_normal()) {
+    return analyzed;
+  }
+  emissions.push_back(Value::from_closure(closure, location));
   return Result::normal();
 }
 
@@ -735,7 +822,7 @@ void register_constructors(VM& vm) {
 void register_functions(VM& vm) {
   vm.let_symbol = vm.intern("let");
   vm.block_symbol = vm.intern("block");
-  vm.rawblock_symbol = vm.intern("rawblock");
+  vm.argblock_symbol = vm.intern("argblock");
   vm.emit_symbol = vm.intern("emit");
   vm.throw_symbol = vm.intern("throw");
   vm.exit_symbol = vm.intern("exit");
@@ -748,20 +835,24 @@ void register_functions(VM& vm) {
   vm.any_symbol = vm.intern("any");
   vm.type_symbol = vm.intern("type");
   vm.at_symbol = vm.intern("at");
+  vm.quote_symbol = vm.intern("quote");
+  vm.unquote_symbol = vm.intern("unquote");
   (void)vm.define_function("add", make_arithmetic_function<fixed_string("add")>());
   (void)vm.define_function("sub", make_arithmetic_function<fixed_string("sub")>());
   (void)vm.define_function("mult", make_arithmetic_function<fixed_string("mult")>());
   (void)vm.define_function("div", make_arithmetic_function<fixed_string("div")>());
+  (void)vm.define_function("id", make_function(1, 1, id_function));
+  (void)vm.define_function("len", make_function(1, 1, len_function));
   const SymbolId call_symbol = vm.intern("call");
   (void)vm.define_function(
       "call",
-      make_function(1, 1,
+      make_function(1, VARIADIC,
                     [call_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
                                   SourceLocation location) -> Result {
                       return call_function(vm, args, emissions, location, call_symbol);
                     }));
-  (void)vm.define_function("do", make_function(1, VARIADIC, do_function, true));
-  (void)vm.define_function("quiet", make_function(1, 1, quiet_function, true));
+  (void)vm.define_function("do", make_function(1, VARIADIC, do_function, true, false));
+  (void)vm.define_function("quiet", make_function(1, 1, quiet_function, true, false));
   (void)vm.define_function("array", make_function(0, VARIADIC, array_function));
   (void)vm.define_function("any", make_function(0, 0, any_function));
   const SymbolId forever_symbol = vm.intern("forever");
@@ -802,6 +893,14 @@ void register_functions(VM& vm) {
                                [](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
                                   SourceLocation location) -> Result {
                                  return define_function_macro(vm, args, emissions, location, true);
+                               },
+                               true));
+  (void)vm.define_function("argblock",
+                           make_function(
+                               4, 4,
+                               [](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                  SourceLocation location) -> Result {
+                                 return argblock_macro(vm, args, emissions, location);
                                },
                                true));
 }

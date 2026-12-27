@@ -1,0 +1,2 @@
+\call(|a, b| { array(a, b) })
+\call(1, 2, 3, |a| { a })

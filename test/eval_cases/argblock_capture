@@ -1,0 +1,5 @@
+::
+let x = 10
+let f = |a| { add(a, x) }
+emit call(5, f)
+::

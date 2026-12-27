@@ -1,0 +1,5 @@
+\array(\nil, \nil)
+\warn("not enough arguments")
+" "
+1
+\warn("too many arguments")

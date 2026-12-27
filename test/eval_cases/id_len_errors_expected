@@ -1,0 +1,4 @@
+\error("len expects a string or array")
+" "
+\nil
+\warn("not enough arguments")

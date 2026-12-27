@@ -1,5 +1,5 @@
 ::
-foo: @{
+foo: {
   call { exit foo }
   emit 9
 }

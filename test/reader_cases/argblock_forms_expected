@@ -1,0 +1,5 @@
+\call(1, 2, \argblock(\array(\sym(a)), \array(\sym(b)), \nil, \block(\add(\sym(a), \sym(b)))))
+" "
+\call(\argblock(\array(\sym(a)), \array(), \sym(rest), \block(\sym(rest))))
+" "
+\call(1, 2, \block(\add(1, 2)))

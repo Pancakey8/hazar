@@ -31,7 +31,7 @@ void report(const std::string& name, const std::string& expected, const std::str
 }
 
 bool run_quote_macro_test() {
-  hazar::VM vm{"\\quote(add(1, 2))"};
+  hazar::VM vm{"\\probe(add(1, 2))"};
   hazar::Function quote;
   quote.lower = 1;
   quote.upper = 1;
@@ -46,7 +46,7 @@ bool run_quote_macro_test() {
         emissions.push_back(vm.make_object(*vm.warn_symbol, fields, call_site));
         return hazar::Result::normal();
       });
-  if (!vm.define_function("quote", std::move(quote))) {
+  if (!vm.define_function("probe", std::move(quote))) {
     return false;
   }
   const std::string expected = "\\warn(\\add(1, 2))\n";

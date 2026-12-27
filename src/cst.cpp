@@ -260,6 +260,26 @@ public:
   std::optional<std::string> parse_name();
   bool parse_unicode_escape(std::string& out);
 
+  struct ParsedParameter {
+    std::string name;
+    std::size_t start = 0;
+    std::size_t end = 0;
+    bool optional = false;
+    bool rest = false;
+    bool unnamed = false;
+  };
+
+  struct ParsedParameters {
+    bool present = false;
+    bool has_rest = false;
+    std::optional<SymbolId> rest_name;
+    std::vector<SymbolId> required;
+    std::vector<SymbolId> optional;
+    std::vector<ParsedParameter> entries;
+  };
+
+  bool parse_parameter_list(VM& vm, char closing, std::string_view context, ParsedParameters& out);
+
   bool parse_statement(VM& vm, std::uint32_t& node, Value* out, std::vector<Value>* warnings);
   bool parse_comment(std::uint32_t& node);
   bool parse_let_statement(VM& vm, std::uint32_t& node, Value* out, std::vector<Value>* warnings);
@@ -272,8 +292,12 @@ public:
   bool parse_exit_statement(VM& vm, std::uint32_t& node, Value* out);
   bool parse_label_statement(VM& vm, std::uint32_t& node, Value* out, std::vector<Value>* warnings);
 
-  bool parse_body(VM& vm, std::uint32_t& node, std::vector<Value>* statement_values, bool allow_raw,
-                  bool& raw);
+  bool parse_body(VM& vm, std::uint32_t& node, std::vector<Value>* statement_values,
+                  bool allow_args, ParsedParameters* parameters);
+  Value make_body_value(VM& vm, const std::vector<Value>& statements,
+                        const ParsedParameters& parameters, SourceLocation location);
+  bool parse_quote_expression(VM& vm, std::uint32_t& node, Value* out,
+                              std::vector<Value>* warnings);
   bool parse_expression(VM& vm, std::uint32_t& node, Value* out, std::vector<Value>* warnings,
                         bool allow_trailing_body = true);
   bool parse_expression_impl(VM& vm, std::uint32_t& node, Value* out, std::vector<Value>* warnings,
@@ -425,8 +449,8 @@ const char* node_kind_name(NodeKind kind) {
     return "STATEMENT_FLAG";
   case NodeKind::BLOCK:
     return "BLOCK";
-  case NodeKind::UNHYGIENIC_BLOCK:
-    return "UNHYGIENIC_BLOCK";
+  case NodeKind::ARG_BLOCK:
+    return "ARG_BLOCK";
   case NodeKind::BLOCK_EXPRESSION:
     return "BLOCK_EXPRESSION";
   case NodeKind::ERROR:
@@ -463,6 +487,10 @@ const char* node_kind_name(NodeKind kind) {
     return "EXPRESSION_ESCAPE";
   case NodeKind::GROUPED_EXPRESSION:
     return "GROUPED_EXPRESSION";
+  case NodeKind::QUOTE_EXPRESSION:
+    return "QUOTE_EXPRESSION";
+  case NodeKind::UNQUOTE_EXPRESSION:
+    return "UNQUOTE_EXPRESSION";
   case NodeKind::CALL_EXPRESSION:
     return "CALL_EXPRESSION";
   case NodeKind::VARIABLE_EXPRESSION:
@@ -1301,6 +1329,19 @@ Cst Parser::parse_document(VM& vm) {
         root_children.push_back(block);
         continue;
       }
+    }
+    if (starts_with("@{") || starts_with("~{")) {
+      const ReadCheckpoint attempt = checkpoint();
+      const std::size_t quote_start = position;
+      std::uint32_t node = 0;
+      if (parse_quote_expression(vm, node, nullptr, nullptr)) {
+        commit_checkpoint(attempt);
+        resolve_soft();
+        flush_plain(vm, false, root_children, unused_values, plain, plain_start, quote_start);
+        root_children.push_back(node);
+        continue;
+      }
+      restore_checkpoint(attempt);
     }
     if (peek() == '\\') {
       resolve_soft();
@@ -2396,14 +2437,15 @@ bool Parser::parse_match_expression(VM& vm, std::uint32_t& node, Value* out,
     std::uint32_t body_node = 0;
     std::vector<Value> statement_values;
     GCRoot statement_values_root(vm.heap, &statement_values);
-    bool raw = false;
-    if (!parse_body(vm, body_node, out != nullptr ? &statement_values : nullptr, false, raw)) {
+    ParsedParameters body_parameters;
+    if (!parse_body(vm, body_node, out != nullptr ? &statement_values : nullptr, true,
+                    &body_parameters)) {
       restore_state(saved);
       return false;
     }
     const SourceLocation body_location = make_location(block_start, position);
     if (out != nullptr) {
-      Value body_value = make_ctor_value(vm, "block", statement_values, body_location);
+      Value body_value = make_body_value(vm, statement_values, body_parameters, body_location);
       GCRoot body_value_root(vm.heap, &body_value);
       register_value(body_value, body_node);
       branch_values.push_back(pattern_value);
@@ -2712,6 +2754,116 @@ bool Parser::parse_expression_impl(VM& vm, std::uint32_t& node, Value* out,
   return true;
 }
 
+bool Parser::parse_quote_expression(VM& vm, std::uint32_t& node, Value* out,
+                                    std::vector<Value>* warnings) {
+  if (at_end() || (peek() != '@' && peek() != '~')) {
+    return false;
+  }
+  const std::size_t start = position;
+  const bool is_quote = peek() == '@';
+  const std::string_view kind = is_quote ? "quote" : "unquote";
+  advance(1);
+  if (!at_end() && peek() == '{') {
+    advance(1);
+    std::vector<std::uint32_t> child_nodes;
+    std::vector<Value> statement_values;
+    GCRoot statement_values_root(vm.heap, &statement_values);
+    std::vector<Value> collected_warnings;
+    GCRoot collected_warnings_root(vm.heap, &collected_warnings);
+    while (true) {
+      skip_ws();
+      if (at_end()) {
+        fail(std::string(kind) + ": expected '}'");
+        return false;
+      }
+      if (peek() == '}') {
+        advance(1);
+        break;
+      }
+      const std::size_t statement_start_pos = position;
+      std::uint32_t statement_node = 0;
+      Value statement_value = Value::nil();
+      GCRoot statement_value_root(vm.heap, &statement_value);
+      std::vector<Value> statement_warnings;
+      GCRoot statement_warnings_root(vm.heap, &statement_warnings);
+      if (parse_statement(vm, statement_node, out != nullptr ? &statement_value : nullptr,
+                          out != nullptr ? &statement_warnings : nullptr)) {
+        child_nodes.push_back(statement_node);
+        if (out != nullptr && drafts.at(statement_node).kind != NodeKind::COMMENT) {
+          statement_values.push_back(statement_value);
+          collected_warnings.insert(collected_warnings.end(), statement_warnings.begin(),
+                                    statement_warnings.end());
+        }
+        continue;
+      }
+      const std::string message = failure ? failure->message : std::string("invalid statement");
+      const std::size_t failure_position = failure ? failure->position : statement_start_pos;
+      clear_failure();
+      std::size_t target =
+          std::min(std::max(failure_position, statement_start_pos + 1), source.size());
+      if (target > position) {
+        advance(target - position);
+      }
+      while (!at_end() && peek() != '\n' && peek() != '\r' && peek() != '}' &&
+             !(beginning_of_line && marker_length())) {
+        advance(1);
+      }
+      add_diagnostic(statement_start_pos, position, DiagnosticSeverity::ERROR, message);
+      const std::uint32_t error_node =
+          add_node(NodeKind::ERROR, statement_start_pos, position, {}, message, flags::DIAGNOSTIC);
+      child_nodes.push_back(error_node);
+      if (out != nullptr) {
+        Value error_value =
+            make_error_value(vm, message, make_location(statement_start_pos, position));
+        register_value(error_value, error_node);
+        statement_values.push_back(error_value);
+      }
+    }
+    node = add_node(is_quote ? NodeKind::QUOTE_EXPRESSION : NodeKind::UNQUOTE_EXPRESSION, start,
+                    position, {}, is_quote ? "@" : "~", 0, std::move(child_nodes));
+    if (out != nullptr) {
+      const SourceLocation location = make_location(start, position);
+      Value argument = Value::nil(location);
+      if (statement_values.size() == 1) {
+        argument = statement_values.front();
+      } else {
+        argument = make_ctor_value(vm, "do", statement_values, location);
+      }
+      GCRoot argument_root(vm.heap, &argument);
+      const std::array<Value, 1> fields{argument};
+      *out = make_ctor_value(vm, kind, fields, location);
+      register_value(*out, node);
+      if (warnings != nullptr) {
+        warnings->insert(warnings->end(), collected_warnings.begin(), collected_warnings.end());
+      }
+    }
+    return true;
+  }
+  std::uint32_t child_node = 0;
+  Value child_value = Value::nil();
+  GCRoot child_value_root(vm.heap, &child_value);
+  std::vector<Value> child_warnings;
+  GCRoot child_warnings_root(vm.heap, &child_warnings);
+  if (!parse_primary_expression(vm, child_node, out != nullptr ? &child_value : nullptr,
+                                out != nullptr ? &child_warnings : nullptr, false)) {
+    if (!failure) {
+      fail(std::string(kind) + ": expected a primary expression");
+    }
+    return false;
+  }
+  node = add_node(is_quote ? NodeKind::QUOTE_EXPRESSION : NodeKind::UNQUOTE_EXPRESSION, start,
+                  position, {}, is_quote ? "@" : "~", 0, {child_node});
+  if (out != nullptr) {
+    const std::array<Value, 1> fields{child_value};
+    *out = make_ctor_value(vm, kind, fields, make_location(start, position));
+    register_value(*out, node);
+    if (warnings != nullptr) {
+      warnings->insert(warnings->end(), child_warnings.begin(), child_warnings.end());
+    }
+  }
+  return true;
+}
+
 bool Parser::parse_primary_expression(VM& vm, std::uint32_t& node, Value* out,
                                       std::vector<Value>* warnings, bool allow_trailing_body) {
   if (at_end()) {
@@ -2741,6 +2893,38 @@ bool Parser::parse_primary_expression(VM& vm, std::uint32_t& node, Value* out,
   restore_state(saved);
   const std::size_t start = position;
   const char c = peek();
+  if (c == '|') {
+    std::uint32_t body_node = 0;
+    std::vector<Value> statement_values;
+    GCRoot statement_values_root(vm.heap, &statement_values);
+    ParsedParameters body_parameters;
+    {
+      DepthGuard depth_guard(body_depth);
+      if (!parse_body(vm, body_node, out != nullptr ? &statement_values : nullptr, true,
+                      &body_parameters)) {
+        restore_state(saved);
+        return false;
+      }
+    }
+    if (!body_parameters.present) {
+      fail("block: expected arguments");
+      restore_state(saved);
+      return false;
+    }
+    node = body_node;
+    if (out != nullptr) {
+      *out = make_body_value(vm, statement_values, body_parameters, make_location(start, position));
+      register_value(*out, node);
+    }
+    return true;
+  }
+  if (c == '@' || c == '~') {
+    if (parse_quote_expression(vm, node, out, warnings)) {
+      return true;
+    }
+    restore_state(saved);
+    return false;
+  }
   if (c == '{') {
     advance(1);
     skip_ws();
@@ -2898,21 +3082,23 @@ bool Parser::parse_primary_expression(VM& vm, std::uint32_t& node, Value* out,
   }
   bool has_body = false;
   std::uint32_t trailing_node = 0;
-  if (allow_trailing_body && !at_end() && peek() == '{') {
+  if (allow_trailing_body && !at_end() && (peek() == '{' || peek() == '|')) {
     has_body = true;
     std::uint32_t body_node = 0;
     std::vector<Value> statement_values;
     GCRoot statement_values_root(vm.heap, &statement_values);
-    bool raw = false;
-    if (!parse_body(vm, body_node, out != nullptr ? &statement_values : nullptr, false, raw)) {
+    ParsedParameters body_parameters;
+    if (!parse_body(vm, body_node, out != nullptr ? &statement_values : nullptr, true,
+                    &body_parameters)) {
       restore_state(saved);
       return false;
     }
-    trailing_node = add_node(NodeKind::TRAILING_BODY, drafts[body_node].start,
-                             drafts[body_node].end, {}, "{}", 0, drafts[body_node].children);
-    if (out != nullptr && !statement_values.empty()) {
+    trailing_node =
+        add_node(NodeKind::TRAILING_BODY, drafts[body_node].start, drafts[body_node].end, {}, "{}",
+                 body_parameters.present ? flags::ARGUMENT : 0u, drafts[body_node].children);
+    if (out != nullptr && (!statement_values.empty() || body_parameters.present)) {
       Value block_value =
-          make_ctor_value(vm, "block", statement_values, make_location(start, position));
+          make_body_value(vm, statement_values, body_parameters, make_location(start, position));
       GCRoot block_value_root(vm.heap, &block_value);
       register_value(block_value, trailing_node);
       arg_values.push_back(block_value);
@@ -3030,6 +3216,132 @@ bool Parser::parse_let_statement(VM& vm, std::uint32_t& node, Value* out,
   return true;
 }
 
+bool Parser::parse_parameter_list(VM& vm, char closing, std::string_view context,
+                                  ParsedParameters& out) {
+  out = ParsedParameters{};
+  const std::string end_error =
+      std::string(context) + ": expected '" + std::string(1, closing) + "'";
+  const std::string separator_error =
+      std::string(context) + ": expected ',' or '" + std::string(1, closing) + "'";
+  if (!at_end() && peek() == closing) {
+    advance(1);
+    return true;
+  }
+  bool in_optional = false;
+  while (true) {
+    if (remaining().starts_with("..")) {
+      const std::size_t rest_start = position;
+      advance(2);
+      out.has_rest = true;
+      skip_ws();
+      std::string parsed_rest_name;
+      bool has_name = false;
+      if (!at_end() && peek() != closing) {
+        auto parsed_rest = parse_name();
+        if (!parsed_rest) {
+          fail(std::string(context) + ": expected a rest argument name");
+          return false;
+        }
+        parsed_rest_name = std::move(*parsed_rest);
+        has_name = true;
+        out.rest_name = vm.intern(parsed_rest_name);
+      }
+      const std::size_t rest_end = position;
+      skip_ws();
+      if (at_end() || peek() != closing) {
+        fail(end_error);
+        return false;
+      }
+      out.entries.push_back(
+          ParsedParameter{parsed_rest_name, rest_start, rest_end, false, true, !has_name});
+      advance(1);
+      break;
+    }
+    const std::size_t parameter_start = position;
+    auto parameter = parse_name();
+    if (!parameter) {
+      fail(std::string(context) + ": expected an argument name");
+      return false;
+    }
+    bool is_optional = false;
+    if (!at_end() && peek() == '?') {
+      advance(1);
+      is_optional = true;
+      in_optional = true;
+    }
+    if (in_optional && !is_optional) {
+      fail(std::string(context) + ": required argument after optional argument");
+      return false;
+    }
+    const std::size_t parameter_end = position;
+    const SymbolId symbol = vm.intern(*parameter);
+    (is_optional ? out.optional : out.required).push_back(symbol);
+    out.entries.push_back(
+        ParsedParameter{*parameter, parameter_start, parameter_end, is_optional, false, false});
+    skip_ws();
+    if (at_end()) {
+      fail(end_error);
+      return false;
+    }
+    if (peek() == ',') {
+      advance(1);
+      skip_ws();
+      continue;
+    }
+    if (peek() == closing) {
+      advance(1);
+      break;
+    }
+    fail(separator_error);
+    return false;
+  }
+  std::vector<SymbolId> parameters = out.required;
+  parameters.insert(parameters.end(), out.optional.begin(), out.optional.end());
+  if (out.rest_name) {
+    parameters.push_back(*out.rest_name);
+  }
+  for (std::size_t i = 0; i < parameters.size(); ++i) {
+    for (std::size_t j = i + 1; j < parameters.size(); ++j) {
+      if (parameters[i] == parameters[j]) {
+        fail(std::string(context) + ": duplicate argument name");
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+Value Parser::make_body_value(VM& vm, const std::vector<Value>& statements,
+                              const ParsedParameters& parameters, SourceLocation location) {
+  Value block = make_ctor_value(vm, "block", statements, location);
+  if (!parameters.present) {
+    return block;
+  }
+  GCRoot block_root(vm.heap, &block);
+  std::vector<Value> required_values;
+  for (const SymbolId symbol : parameters.required) {
+    required_values.push_back(Value::from_symbol(symbol));
+  }
+  Value required_array = make_ctor_value(vm, "array", required_values, location);
+  GCRoot required_array_root(vm.heap, &required_array);
+  std::vector<Value> optional_values;
+  for (const SymbolId symbol : parameters.optional) {
+    optional_values.push_back(Value::from_symbol(symbol));
+  }
+  Value optional_array = make_ctor_value(vm, "array", optional_values, location);
+  GCRoot optional_array_root(vm.heap, &optional_array);
+  Value rest_value = Value::nil(location);
+  if (!parameters.has_rest) {
+    rest_value = Value::nil(location);
+  } else if (parameters.rest_name) {
+    rest_value = Value::from_symbol(*parameters.rest_name, location);
+  } else {
+    rest_value = Value::from_bool(true, location);
+  }
+  std::array<Value, 4> fields{required_array, optional_array, rest_value, block};
+  return make_ctor_value(vm, "argblock", fields, location);
+}
+
 bool Parser::parse_fun_statement(VM& vm, std::uint32_t& node, Value* out,
                                  std::vector<Value>* warnings) {
   (void)warnings;
@@ -3063,114 +3375,12 @@ bool Parser::parse_fun_statement(VM& vm, std::uint32_t& node, Value* out,
   const std::size_t list_start = position;
   advance(1);
   skip_ws();
-  struct ParameterInfo {
-    std::string name;
-    std::size_t node = 0;
-  };
-  std::vector<SymbolId> required;
-  std::vector<SymbolId> optional;
-  std::optional<SymbolId> rest_name;
-  bool has_rest = false;
-  std::vector<ParameterInfo> parameter_nodes;
-  if (!at_end() && peek() == ')') {
-    advance(1);
-  } else {
-    bool in_optional = false;
-    while (true) {
-      if (remaining().starts_with("..")) {
-        const std::size_t rest_start = position;
-        advance(2);
-        has_rest = true;
-        skip_ws();
-        std::string parsed_rest_name;
-        bool has_name = false;
-        if (!at_end() && peek() != ')') {
-          auto parsed_rest = parse_name();
-          if (!parsed_rest) {
-            fail("fun: expected a rest argument name");
-            restore_state(saved);
-            return false;
-          }
-          parsed_rest_name = std::move(*parsed_rest);
-          has_name = true;
-          rest_name = vm.intern(parsed_rest_name);
-        }
-        const std::size_t rest_end = position;
-        skip_ws();
-        if (at_end() || peek() != ')') {
-          fail("fun: expected ')'");
-          restore_state(saved);
-          return false;
-        }
-        const std::uint32_t rest_node =
-            add_node(NodeKind::PARAMETER, rest_start, rest_end, parsed_rest_name,
-                     std::string_view(source).substr(rest_start, rest_end - rest_start),
-                     flags::REST | (has_name ? 0u : flags::UNNAMED));
-        parameter_nodes.push_back(ParameterInfo{parsed_rest_name, rest_node});
-        advance(1);
-        break;
-      }
-      const std::size_t parameter_start = position;
-      auto parameter = parse_name();
-      if (!parameter) {
-        fail("fun: expected an argument name");
-        restore_state(saved);
-        return false;
-      }
-      bool is_optional = false;
-      if (!at_end() && peek() == '?') {
-        advance(1);
-        is_optional = true;
-        in_optional = true;
-      }
-      if (in_optional && !is_optional) {
-        fail("fun: required argument after optional argument");
-        restore_state(saved);
-        return false;
-      }
-      const std::size_t parameter_end = position;
-      const SymbolId symbol = vm.intern(*parameter);
-      (is_optional ? optional : required).push_back(symbol);
-      const std::uint32_t parameter_node = add_node(
-          NodeKind::PARAMETER, parameter_start, parameter_end, *parameter,
-          std::string_view(source).substr(parameter_start, parameter_end - parameter_start),
-          is_optional ? flags::OPTIONAL : 0u);
-      parameter_nodes.push_back(ParameterInfo{*parameter, parameter_node});
-      skip_ws();
-      if (at_end()) {
-        fail("fun: expected ')'");
-        restore_state(saved);
-        return false;
-      }
-      if (peek() == ',') {
-        advance(1);
-        skip_ws();
-        continue;
-      }
-      if (peek() == ')') {
-        advance(1);
-        break;
-      }
-      fail("fun: expected ',' or ')'");
-      restore_state(saved);
-      return false;
-    }
+  ParsedParameters parameters;
+  if (!parse_parameter_list(vm, ')', "fun", parameters)) {
+    restore_state(saved);
+    return false;
   }
   const std::size_t list_end = position;
-  std::vector<SymbolId> parameters = required;
-  parameters.insert(parameters.end(), optional.begin(), optional.end());
-  if (rest_name) {
-    parameters.push_back(*rest_name);
-  }
-  for (std::size_t i = 0; i < parameters.size(); ++i) {
-    for (std::size_t j = i + 1; j < parameters.size(); ++j) {
-      if (parameters[i] == parameters[j]) {
-        fail("fun: duplicate argument name");
-        restore_state(saved);
-        return false;
-      }
-    }
-  }
   while (!at_end() && (peek() == ' ' || peek() == '\t')) {
     advance(1);
   }
@@ -3182,15 +3392,21 @@ bool Parser::parse_fun_statement(VM& vm, std::uint32_t& node, Value* out,
   std::uint32_t body_node = 0;
   std::vector<Value> statement_values;
   GCRoot statement_values_root(vm.heap, &statement_values);
-  bool raw = false;
-  if (!parse_body(vm, body_node, out != nullptr ? &statement_values : nullptr, false, raw)) {
+  ParsedParameters body_parameters;
+  if (!parse_body(vm, body_node, out != nullptr ? &statement_values : nullptr, false,
+                  &body_parameters)) {
     restore_state(saved);
     return false;
   }
   std::vector<std::uint32_t> parameter_children;
-  parameter_children.reserve(parameter_nodes.size());
-  for (const ParameterInfo& parameter : parameter_nodes) {
-    parameter_children.push_back(parameter.node);
+  for (const ParsedParameter& parameter : parameters.entries) {
+    const std::uint32_t parameter_flags = (parameter.rest ? flags::REST : 0u) |
+                                          (parameter.optional ? flags::OPTIONAL : 0u) |
+                                          (parameter.unnamed ? flags::UNNAMED : 0u);
+    parameter_children.push_back(
+        add_node(NodeKind::PARAMETER, parameter.start, parameter.end, parameter.name,
+                 std::string_view(source).substr(parameter.start, parameter.end - parameter.start),
+                 parameter_flags));
   }
   const std::uint32_t list_node = add_node(NodeKind::PARAMETER_LIST, list_start, list_end, {}, "()",
                                            0, std::move(parameter_children));
@@ -3202,22 +3418,22 @@ bool Parser::parse_fun_statement(VM& vm, std::uint32_t& node, Value* out,
                   {list_node, body_node});
   if (out != nullptr) {
     std::vector<Value> required_values;
-    for (const SymbolId symbol : required) {
+    for (const SymbolId symbol : parameters.required) {
       required_values.push_back(Value::from_symbol(symbol));
     }
     Value required_array = make_ctor_value(vm, "array", required_values, location);
     GCRoot required_array_root(vm.heap, &required_array);
     std::vector<Value> optional_values;
-    for (const SymbolId symbol : optional) {
+    for (const SymbolId symbol : parameters.optional) {
       optional_values.push_back(Value::from_symbol(symbol));
     }
     Value optional_array = make_ctor_value(vm, "array", optional_values, location);
     GCRoot optional_array_root(vm.heap, &optional_array);
     Value rest_value = Value::nil(location);
-    if (!has_rest) {
+    if (!parameters.has_rest) {
       rest_value = Value::nil(location);
-    } else if (rest_name) {
-      rest_value = Value::from_symbol(*rest_name, location);
+    } else if (parameters.rest_name) {
+      rest_value = Value::from_symbol(*parameters.rest_name, location);
     } else {
       rest_value = Value::from_bool(true, location);
     }
@@ -3671,11 +3887,12 @@ bool Parser::parse_label_statement(VM& vm, std::uint32_t& node, Value* out,
   advance(1);
   skip_ws();
   const std::size_t body_start = position;
-  bool raw = false;
   std::uint32_t body_node = 0;
   std::vector<Value> statement_values;
   GCRoot statement_values_root(vm.heap, &statement_values);
-  if (!parse_body(vm, body_node, out != nullptr ? &statement_values : nullptr, true, raw)) {
+  ParsedParameters body_parameters;
+  if (!parse_body(vm, body_node, out != nullptr ? &statement_values : nullptr, true,
+                  &body_parameters)) {
     restore_state(saved);
     return false;
   }
@@ -3686,8 +3903,7 @@ bool Parser::parse_label_statement(VM& vm, std::uint32_t& node, Value* out,
       add_node(NodeKind::LABEL_STATEMENT, saved.position, position, *name,
                std::string_view(source).substr(name_start, name_end - name_start), 0, {body_node});
   if (out != nullptr) {
-    Value body_value =
-        make_ctor_value(vm, raw ? "rawblock" : "block", statement_values, body_location);
+    Value body_value = make_body_value(vm, statement_values, body_parameters, body_location);
     GCRoot body_value_root(vm.heap, &body_value);
     register_value(body_value, body_node);
     const Value name_value = Value::from_symbol(vm.intern(*name), name_location);
@@ -3699,25 +3915,51 @@ bool Parser::parse_label_statement(VM& vm, std::uint32_t& node, Value* out,
 }
 
 bool Parser::parse_body(VM& vm, std::uint32_t& node, std::vector<Value>* statement_values,
-                        bool allow_raw, bool& raw) {
+                        bool allow_args, ParsedParameters* parameters) {
   GCRoot statement_values_root(vm.heap, statement_values);
   DepthGuard depth_guard(body_depth);
-  raw = false;
+  if (parameters != nullptr) {
+    *parameters = ParsedParameters{};
+  }
   if (at_end()) {
     fail("expected a body");
     return false;
   }
   const std::size_t start = position;
-  if (peek() == '{') {
+  ParsedParameters local_parameters;
+  ParsedParameters& parsed = parameters != nullptr ? *parameters : local_parameters;
+  std::uint32_t parameter_list_node = 0;
+  if (allow_args && !at_end() && peek() == '|') {
+    const std::size_t list_start = position;
     advance(1);
-  } else if (allow_raw && remaining().starts_with("@{")) {
-    raw = true;
-    advance(2);
-  } else {
+    skip_ws();
+    if (!parse_parameter_list(vm, '|', "block", parsed)) {
+      return false;
+    }
+    parsed.present = true;
+    std::vector<std::uint32_t> parameter_children;
+    for (const ParsedParameter& parameter : parsed.entries) {
+      const std::uint32_t parameter_flags = (parameter.rest ? flags::REST : 0u) |
+                                            (parameter.optional ? flags::OPTIONAL : 0u) |
+                                            (parameter.unnamed ? flags::UNNAMED : 0u);
+      parameter_children.push_back(add_node(
+          NodeKind::PARAMETER, parameter.start, parameter.end, parameter.name,
+          std::string_view(source).substr(parameter.start, parameter.end - parameter.start),
+          parameter_flags));
+    }
+    parameter_list_node = add_node(NodeKind::PARAMETER_LIST, list_start, position, {}, "||", 0,
+                                   std::move(parameter_children));
+    skip_ws();
+  }
+  if (at_end() || peek() != '{') {
     fail("expected a body");
     return false;
   }
+  advance(1);
   std::vector<std::uint32_t> children;
+  if (parameter_list_node != 0) {
+    children.push_back(parameter_list_node);
+  }
   while (true) {
     skip_ws();
     if (at_end()) {
@@ -3726,8 +3968,8 @@ bool Parser::parse_body(VM& vm, std::uint32_t& node, std::vector<Value>* stateme
     }
     if (peek() == '}') {
       advance(1);
-      node = add_node(raw ? NodeKind::UNHYGIENIC_BLOCK : NodeKind::BLOCK, start, position, {}, "{}",
-                      raw ? flags::RAW : 0u, std::move(children));
+      node = add_node(parsed.present ? NodeKind::ARG_BLOCK : NodeKind::BLOCK, start, position, {},
+                      "{}", 0, std::move(children));
       return true;
     }
     const std::size_t statement_start_pos = position;
@@ -4217,13 +4459,56 @@ struct Lowerer {
 
   Value lower_body_node(NodeId id) {
     const Node& n = node(id);
-    const bool raw = n.kind == NodeKind::UNHYGIENIC_BLOCK || (n.flags & flags::RAW) != 0;
     std::vector<Value> statements;
     GCRoot statements_root(vm.heap, &statements);
     lower_block_statements(id, statements);
-    return make_ctor(raw ? "rawblock" : "block",
-                     std::span<const Value>(statements.data(), statements.size()),
-                     make_location(n));
+    Value block = make_ctor("block", std::span<const Value>(statements.data(), statements.size()),
+                            make_location(n));
+    const bool arg_block = n.kind == NodeKind::ARG_BLOCK || (n.flags & flags::ARGUMENT) != 0;
+    if (!arg_block) {
+      return block;
+    }
+    GCRoot block_root(vm.heap, &block);
+    std::vector<Value> required;
+    std::vector<Value> optional;
+    GCRoot required_root(vm.heap, &required);
+    GCRoot optional_root(vm.heap, &optional);
+    Value rest_value = Value::nil(make_location(n));
+    for (NodeId child : children(n)) {
+      const Node& c = node(child);
+      if (c.kind != NodeKind::PARAMETER_LIST) {
+        continue;
+      }
+      for (NodeId param_id : children(c)) {
+        const Node& param = node(param_id);
+        if (param.kind != NodeKind::PARAMETER) {
+          continue;
+        }
+        const bool is_rest = (param.flags & flags::REST) != 0;
+        const bool is_optional = (param.flags & flags::OPTIONAL) != 0;
+        if (is_rest) {
+          if ((param.flags & flags::UNNAMED) != 0 || cst.name_of(param).empty()) {
+            rest_value = Value::from_bool(true, make_location(param));
+          } else {
+            rest_value = Value::from_symbol(vm.intern(cst.name_of(param)), make_location(param));
+          }
+        } else if (is_optional) {
+          optional.push_back(
+              Value::from_symbol(vm.intern(cst.name_of(param)), make_location(param)));
+        } else {
+          required.push_back(
+              Value::from_symbol(vm.intern(cst.name_of(param)), make_location(param)));
+        }
+      }
+    }
+    Value required_array = make_ctor(
+        "array", std::span<const Value>(required.data(), required.size()), make_location(n));
+    GCRoot required_array_root(vm.heap, &required_array);
+    Value optional_array = make_ctor(
+        "array", std::span<const Value>(optional.data(), optional.size()), make_location(n));
+    GCRoot optional_array_root(vm.heap, &optional_array);
+    std::array<Value, 4> fields{required_array, optional_array, rest_value, block};
+    return make_ctor("argblock", fields, make_location(n));
   }
 
   void lower_block_statements(NodeId id, std::vector<Value>& emissions) {
@@ -4284,7 +4569,7 @@ struct Lowerer {
                 Value::from_symbol(vm.intern(cst.name_of(param)), make_location(param)));
           }
         }
-      } else if (c.kind == NodeKind::BLOCK || c.kind == NodeKind::UNHYGIENIC_BLOCK) {
+      } else if (c.kind == NodeKind::BLOCK) {
         body_id = child;
       }
     }
@@ -4617,12 +4902,16 @@ struct Lowerer {
       return;
     }
     case NodeKind::BLOCK:
-    case NodeKind::UNHYGIENIC_BLOCK:
+    case NodeKind::ARG_BLOCK:
     case NodeKind::TRAILING_BODY: {
       Value body = lower_body_node(id);
       emissions.push_back(body);
       return;
     }
+    case NodeKind::QUOTE_EXPRESSION:
+    case NodeKind::UNQUOTE_EXPRESSION:
+      lower_quote_expression(id, emissions);
+      return;
     case NodeKind::UNARY_EXPRESSION:
     case NodeKind::OR_EXPRESSION:
     case NodeKind::AND_EXPRESSION:
@@ -4660,6 +4949,48 @@ struct Lowerer {
     }
   }
 
+  void lower_quote_expression(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    const std::string_view name = n.kind == NodeKind::QUOTE_EXPRESSION ? "quote" : "unquote";
+    std::vector<Value> args;
+    std::vector<Value> warnings;
+    GCRoot args_root(vm.heap, &args);
+    GCRoot warnings_root(vm.heap, &warnings);
+    for (NodeId child : children(n)) {
+      const Node& c = node(child);
+      if (c.kind == NodeKind::COMMENT) {
+        continue;
+      }
+      std::vector<Value> values;
+      GCRoot values_root(vm.heap, &values);
+      if (is_statement_node(c)) {
+        lower_statement(child, values);
+      } else {
+        lower_expression(child, values);
+      }
+      if (values.empty()) {
+        args.push_back(Value::nil(make_location(c)));
+      } else {
+        args.push_back(values.front());
+        for (std::size_t i = 1; i < values.size(); ++i) {
+          warnings.push_back(values[i]);
+        }
+      }
+    }
+    const SourceLocation location = make_location(n);
+    Value argument = Value::nil(location);
+    if (args.size() == 1) {
+      argument = args.front();
+    } else {
+      argument = make_ctor("do", std::span<const Value>(args.data(), args.size()), location);
+    }
+    GCRoot argument_root(vm.heap, &argument);
+    const std::array<Value, 1> fields{argument};
+    emissions.push_back(make_ctor(name, fields, location));
+    emissions.insert(emissions.end(), warnings.begin(), warnings.end());
+  }
+
   void lower_call_expression(NodeId id, std::vector<Value>& emissions) {
     GCRoot emissions_root(vm.heap, &emissions);
     const Node& n = node(id);
@@ -4670,7 +5001,7 @@ struct Lowerer {
     for (NodeId child : children(n)) {
       const Node& c = node(child);
       if (c.kind == NodeKind::TRAILING_BODY || c.kind == NodeKind::BLOCK ||
-          c.kind == NodeKind::UNHYGIENIC_BLOCK) {
+          c.kind == NodeKind::ARG_BLOCK) {
         args.push_back(lower_body_node(child));
         continue;
       }

@@ -1,1 +1,1 @@
-\do(\label(\sym(foo), \block(\emit(1))), \label(\sym(bar), \rawblock(\emit(2))))
+\do(\label(\sym(foo), \block(\emit(1))), \label(\sym(bar), \block(\emit(2))))

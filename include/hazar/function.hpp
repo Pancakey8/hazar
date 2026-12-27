@@ -59,6 +59,7 @@ struct Function {
   std::uint32_t lower = 0;
   std::uint32_t upper = VARIADIC;
   bool is_macro = false;
+  bool expand_emissions = true;
   std::optional<SymbolId> name;
   std::variant<NativeFunction, UserFunction> implementation;
 

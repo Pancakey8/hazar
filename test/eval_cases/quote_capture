@@ -1,0 +1,6 @@
+::
+let x = 5
+let result = call { @{ ~(add(x, 2)) } }
+emit result
+::
+\call { @{ x } }

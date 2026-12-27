@@ -160,6 +160,12 @@ struct Upvalue {
   void close();
 };
 
+enum class RestKind : std::uint8_t {
+  NONE,
+  NAMED,
+  UNNAMED,
+};
+
 struct alignas(Value) Closure {
   GCHeader header;
   std::uint32_t capture_count;
@@ -167,6 +173,12 @@ struct alignas(Value) Closure {
   std::uint32_t work_capture_count;
   Buffer* work_captures;
   std::uint32_t text_count;
+  std::uint32_t lower;
+  std::uint32_t upper;
+  std::uint32_t parameter_count;
+  Buffer* param_buffer;
+  RestKind rest_kind;
+  SymbolId rest_symbol;
 
   std::span<Value> text();
   std::span<const Value> text() const;
@@ -174,6 +186,8 @@ struct alignas(Value) Closure {
   std::span<Upvalue* const> captures() const;
   std::span<WorkCapture> works();
   std::span<const WorkCapture> works() const;
+  std::span<SymbolId> parameter_ids();
+  std::span<const SymbolId> parameter_ids() const;
 };
 
 class Heap;
@@ -197,7 +211,9 @@ public:
   Object* allocate_object(SymbolId symbol, std::uint32_t field_count);
   Buffer* allocate_buffer(std::size_t size);
   Closure* allocate_closure(std::uint32_t capture_count, std::uint32_t work_capture_count,
-                            std::span<const Value> text);
+                            std::span<const Value> text, std::uint32_t lower = 0,
+                            std::uint32_t upper = 0, std::span<const SymbolId> parameter_ids = {},
+                            RestKind rest_kind = RestKind::NONE, SymbolId rest_symbol = 0);
   Array* allocate_array(std::size_t capacity = 0);
   void array_reserve(Array& array, std::size_t minimum_capacity);
   std::size_t live_allocations() const;
