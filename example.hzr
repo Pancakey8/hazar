@@ -1,3 +1,24 @@
-\call {
-  foo(3)
-}
+Hello world
+semantic newlines
+really *cool*
+
+True newline
+not newline
+not a newline either
+
+this is new line
+
+= But this is newline
+
+#table
+| Col. 1 | Col. 2   |
+|--------|:--------:|
+| Hello  | Hey      |
+| Foo    | \(2 + 3) |
+
+Cool
+
+#list
+- \(3 + 5)
+- Test
+

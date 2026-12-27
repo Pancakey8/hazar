@@ -286,7 +286,7 @@ void test_json() {
   check_contains(json, "\\\\", "json escapes backslash");
   check(json.find('\n') == std::string::npos, "json escapes newline");
 
-  const hazar::pipeline::Result newline = hazar::pipeline::run("line\n");
+  const hazar::pipeline::Result newline = hazar::pipeline::run("\\error(\"line\\n\")");
   const std::string newline_json = hazar::pipeline::to_json(newline);
   check(valid_json(newline_json), "newline json is valid");
   check_contains(newline_json, "\\u000a", "json encodes control character");

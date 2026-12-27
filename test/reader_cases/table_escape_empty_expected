@@ -1,0 +1,1 @@
+\table(2, \array(\text("a"), \text()), \array("left", "center"), \array(\text("c"), \text("d")))

@@ -1,2 +1,2 @@
 DOCUMENT 0..6
-  PLAIN_TEXT 0..6 text="x = 5\n"
+  PLAIN_TEXT 0..6 text="x = 5"

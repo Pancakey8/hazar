@@ -1,2 +1,2 @@
 DOCUMENT 0..11
-  PLAIN_TEXT 0..11 text="caf\xc3\xa9 \xf0\x9f\x8e\x89\n"
+  PLAIN_TEXT 0..11 text="caf\xc3\xa9 \xf0\x9f\x8e\x89"

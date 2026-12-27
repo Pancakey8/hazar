@@ -1,6 +1,5 @@
 9223372036854775807
 \warn("integer overflow")
-"\n"
+" "
 inf
 \warn("float overflow")
-"\n"

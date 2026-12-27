@@ -123,6 +123,24 @@ void test_constructors() {
   check_equal(render(backend, vm, make_ctor(vm, "heading3", {string_value(vm, "Three")})),
               "<h3>Three</h3>", "heading3");
   check_equal(render(backend, vm, make_ctor(vm, "bold", {})), "<strong></strong>", "empty bold");
+  check_equal(
+      render(backend, vm,
+             make_ctor(vm, "text",
+                       {string_value(vm, "a"), make_ctor(vm, "bold", {string_value(vm, "b")})})),
+      "a<strong>b</strong>", "text renders inline");
+  check_equal(render(backend, vm, make_ctor(vm, "text", {})), "", "empty text");
+  check_equal(render(backend, vm,
+                     make_ctor(vm, "ulist",
+                               {make_ctor(vm, "text", {string_value(vm, "a")}),
+                                make_ctor(vm, "text", {string_value(vm, "b")})})),
+              "<ul><li>a</li><li>b</li></ul>", "ulist renders");
+  check_equal(
+      render(
+          backend, vm,
+          make_ctor(vm, "olist",
+                    {hazar::Value::from_int(1), make_ctor(vm, "text", {string_value(vm, "a")}),
+                     hazar::Value::from_int(2), make_ctor(vm, "text", {string_value(vm, "b")})})),
+      "<ol><li value=\"1\">a</li><li value=\"2\">b</li></ol>", "olist renders");
   check_equal(render(backend, vm, make_ctor(vm, "error", {string_value(vm, "bad <thing>")})),
               "<div class=\"backend-diagnostic backend-diagnostic--error\" role=\"alert\">"
               "<span class=\"backend-diagnostic__label\">Error</span>"

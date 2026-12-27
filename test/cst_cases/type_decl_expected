@@ -1,2 +1,2 @@
 DOCUMENT 0..27
-  PLAIN_TEXT 0..27 text="type Point(x: int, y: int)\n"
+  PLAIN_TEXT 0..27 text="type Point(x: int, y: int)"

@@ -98,7 +98,7 @@ bool run_declare_over_test() {
   if (!vm.define_function("foo", std::move(foo))) {
     return false;
   }
-  const std::string expected = "5\n10\n\"\\n\"\n";
+  const std::string expected = "5\n10\n";
   const std::string actual = run(vm);
   if (actual != expected) {
     report("declare-over macro", expected, actual);

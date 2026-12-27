@@ -4,4 +4,3 @@ DOCUMENT 0..21
   PLAIN_TEXT 8..13 text="inner"
   WRAPPING_ESCAPE 13..20 name="bold" text="*"
     PLAIN_TEXT 14..19 text=" more"
-  PLAIN_TEXT 20..21 text="\n"

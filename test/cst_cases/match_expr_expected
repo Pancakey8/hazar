@@ -8,4 +8,3 @@ DOCUMENT 0..32
         BLOCK 18..29 text="{}"
           EXPRESSION_STATEMENT 24..25
             VARIABLE_EXPRESSION 24..25 name="a" text="a"
-  PLAIN_TEXT 31..32 text="\n"

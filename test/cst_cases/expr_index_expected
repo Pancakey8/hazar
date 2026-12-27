@@ -3,4 +3,3 @@ DOCUMENT 0..8
     INDEX_EXPRESSION 1..7 text="[]"
       VARIABLE_EXPRESSION 1..4 name="arr" text="arr"
       INT_LITERAL 5..6 text="0"
-  PLAIN_TEXT 7..8 text="\n"

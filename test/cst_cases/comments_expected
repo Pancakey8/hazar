@@ -1,2 +1,2 @@
 DOCUMENT 0..28
-  PLAIN_TEXT 0..28 text="# a comment\n# another\nplain\n"
+  PLAIN_TEXT 0..28 text="# a comment # another plain"

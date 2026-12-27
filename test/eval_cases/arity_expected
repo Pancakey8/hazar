@@ -1,4 +1,3 @@
 \warn("not enough arguments")
-"\n"
+" "
 \warn("too many arguments")
-"\n"

@@ -1050,6 +1050,54 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   if (value.is_symbol()) {
     return evaluate_symbol(vm, value);
   }
+  if (value.is_array() && value.array != nullptr) {
+    std::vector<Value> elements;
+    std::vector<Value> diagnostics;
+    Value first_error = Value::nil();
+    bool has_error = false;
+    GCRoot elements_root(vm.heap, &elements);
+    GCRoot diagnostics_root(vm.heap, &diagnostics);
+    GCRoot first_error_root(vm.heap, &first_error);
+    Array* array = value.array;
+    GCRoot array_root(vm.heap, &array->header);
+    const std::size_t count = array->length;
+    elements.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      const Value element = array->elements()[i];
+      Evaluation child = evaluate_node(vm, element);
+      if (child.status.is_exit()) {
+        return child;
+      }
+      if (child.status.is_interrupt()) {
+        if (!has_error) {
+          first_error = child.error;
+          has_error = true;
+        }
+        elements.push_back(Value::nil(element.source));
+        continue;
+      }
+      diagnostics.insert(diagnostics.end(), child.diagnostics.begin(), child.diagnostics.end());
+      if (!child.values.empty()) {
+        elements.push_back(child.values.back());
+      } else {
+        elements.push_back(Value::nil(element.source));
+      }
+    }
+    if (has_error) {
+      Evaluation result;
+      result.status = Result::interrupt();
+      result.error = first_error;
+      return result;
+    }
+    std::span<Value> slots = array->slots();
+    for (std::size_t i = 0; i < elements.size() && i < array->length; ++i) {
+      slots[i] = elements[i];
+    }
+    Evaluation result;
+    result.values.push_back(Value::from_array(array, value.source));
+    result.diagnostics = std::move(diagnostics);
+    return result;
+  }
   if (value.is_closure() || !value.is_object() || value.object == nullptr) {
     Evaluation result;
     result.values.push_back(value);

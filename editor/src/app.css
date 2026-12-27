@@ -1046,6 +1046,67 @@ body.is-resizing * {
   font-style: italic;
 }
 
+.sheet__document ul,
+.sheet__document ol {
+  margin: 0 0 18px;
+  padding-left: 28px;
+  white-space: normal;
+}
+
+.sheet__document li {
+  margin: 0 0 6px;
+}
+
+.sheet__document li:last-child {
+  margin-bottom: 0;
+}
+
+.sheet__document li > ul,
+.sheet__document li > ol {
+  margin: 8px 0 0;
+}
+
+.sheet__document .hz-table {
+  width: 100%;
+  margin: 0 0 18px;
+  border-collapse: collapse;
+  white-space: normal;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.sheet__document .hz-table th,
+.sheet__document .hz-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-line);
+  vertical-align: top;
+}
+
+.sheet__document .hz-table th {
+  color: var(--color-ink-strong);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  border-bottom-color: var(--color-line-strong);
+}
+
+.sheet__document .hz-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.sheet__document .hz-align-left {
+  text-align: left;
+}
+
+.sheet__document .hz-align-center {
+  text-align: center;
+}
+
+.sheet__document .hz-align-right {
+  text-align: right;
+}
+
 .sheet__document h1,
 .sheet__document h2,
 .sheet__document h3 {

@@ -1,6 +1,7 @@
 #include <hazar/vm/builtins.hpp>
 
 #include <hazar/fixed_string.hpp>
+#include <hazar/hash_reader.hpp>
 #include <hazar/vm.hpp>
 #include <hazar/vm/eval.hpp>
 
@@ -683,8 +684,9 @@ void register_variables(VM& vm) {
 }
 
 void register_constructors(VM& vm) {
-  constexpr std::array<std::string_view, 7> names = {
-      "error", "warn", "italic", "bold", "heading1", "heading2", "heading3",
+  constexpr std::array<std::string_view, 11> names = {
+      "error",    "warn", "italic", "bold",  "heading1", "heading2",
+      "heading3", "text", "ulist",  "olist", "table",
   };
   for (const std::string_view name : names) {
     (void)vm.define_ctor(name);
@@ -707,10 +709,26 @@ void register_constructors(VM& vm) {
   wrapped.rest_name = contents_symbol;
   wrapped.lower = 0;
   wrapped.upper = VARIADIC;
-  for (const std::string_view name : {"italic", "bold", "heading1", "heading2", "heading3"}) {
+  for (const std::string_view name :
+       {"italic", "bold", "heading1", "heading2", "heading3", "text", "ulist"}) {
     if (const auto symbol = vm.ctor_symbol(name)) {
       vm.set_ctor_info(*symbol, wrapped);
     }
+  }
+  CtorInfo ordered;
+  ordered.lower = 0;
+  ordered.upper = VARIADIC;
+  if (const auto symbol = vm.ctor_symbol("olist")) {
+    vm.set_ctor_info(*symbol, ordered);
+  }
+  CtorInfo table;
+  table.fields.push_back(CtorField{vm.intern("col_count"), std::nullopt, false});
+  table.fields.push_back(CtorField{vm.intern("header"), std::nullopt, false});
+  table.fields.push_back(CtorField{vm.intern("adjustments"), std::nullopt, false});
+  table.lower = 3;
+  table.upper = VARIADIC;
+  if (const auto symbol = vm.ctor_symbol("table")) {
+    vm.set_ctor_info(*symbol, table);
   }
 }
 
@@ -794,6 +812,8 @@ void register_escapes(VM& vm) {
   vm.read_escapes.insert("=", ReadingHandler{false, make_heading_reader(vm.intern("heading1"))});
   vm.read_escapes.insert("==", ReadingHandler{false, make_heading_reader(vm.intern("heading2"))});
   vm.read_escapes.insert("===", ReadingHandler{false, make_heading_reader(vm.intern("heading3"))});
+  vm.read_escapes.insert("#list", ReadingHandler{false, hash_reader::make_list_reader()});
+  vm.read_escapes.insert("#table", ReadingHandler{false, hash_reader::make_table_reader()});
 }
 
 }

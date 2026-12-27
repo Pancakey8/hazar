@@ -1,4 +1,3 @@
 DOCUMENT 0..9
   WRAPPING_ESCAPE 0..8 name="italic" text="/"
     PLAIN_TEXT 1..7 text="italic"
-  PLAIN_TEXT 8..9 text="\n"

@@ -12,6 +12,7 @@ set(HAZAR_CORE_SOURCES
     src/vm/builtins.cpp
     src/vm/eval.cpp
     src/cst.cpp
+    src/hash_reader.cpp
 )
 
 add_library(hazar ${HAZAR_CORE_SOURCES})
