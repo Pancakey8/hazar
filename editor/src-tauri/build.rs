@@ -80,6 +80,26 @@ fn build_core(root: &Path) -> PathBuf {
     lib_dir
 }
 
+fn link_icu() {
+    let output = Command::new("pkg-config")
+        .args(["--libs", "icu-uc"])
+        .output();
+    if let Ok(output) = output {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            for token in text.split_whitespace() {
+                if let Some(lib) = token.strip_prefix("-l") {
+                    println!("cargo:rustc-link-lib=dylib={lib}");
+                } else if let Some(path) = token.strip_prefix("-L") {
+                    println!("cargo:rustc-link-search=native={path}");
+                }
+            }
+            return;
+        }
+    }
+    println!("cargo:rustc-link-lib=dylib=icuuc");
+}
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let root = manifest_dir
@@ -96,6 +116,7 @@ fn main() {
     }
 
     let lib_dir = build_core(root);
+    link_icu();
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     println!("cargo:rustc-link-lib=static=hazar");
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
