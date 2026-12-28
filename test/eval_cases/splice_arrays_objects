@@ -1,0 +1,20 @@
+::
+let a = array(1, 2)
+let b = array(3)
+let c = array(0, ..a, 9, ..b)
+type pair(x, y)
+let p = pair(..a)
+let q = pair(..pair(7, 8))
+macro m(x, y) {
+  add(x, y)
+}
+let mv = m(..array(4, 5))
+let scalar = array(..3, ..a)
+let warned = add(..div(1, 0), 5)
+::
+\c
+\p
+\q
+\mv
+\scalar
+\warned

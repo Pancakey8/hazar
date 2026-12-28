@@ -1,0 +1,9 @@
+\error("let: duplicate binding name")
+\nil
+\warn("unresolved variable")
+" "
+\nil
+\warn("unresolved variable")
+" "
+\nil
+\warn("unresolved variable")

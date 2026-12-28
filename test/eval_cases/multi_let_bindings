@@ -1,0 +1,11 @@
+::
+let x, y = 3
+let a, b, c = add(1, 2)
+let m, n = missing()
+let base = 10
+let f = |v| {
+  add(base, v)
+}
+let p, q = call(5, f)
+::
+\x \y \a \b \c \m \n \p \q

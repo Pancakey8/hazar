@@ -457,6 +457,8 @@ const char* node_kind_name(NodeKind kind) {
     return "ERROR";
   case NodeKind::LET_STATEMENT:
     return "LET_STATEMENT";
+  case NodeKind::LET_BINDING:
+    return "LET_BINDING";
   case NodeKind::FUNCTION_DECLARATION:
     return "FUNCTION_DECLARATION";
   case NodeKind::MACRO_DECLARATION:
@@ -491,6 +493,8 @@ const char* node_kind_name(NodeKind kind) {
     return "QUOTE_EXPRESSION";
   case NodeKind::UNQUOTE_EXPRESSION:
     return "UNQUOTE_EXPRESSION";
+  case NodeKind::SPLICE_EXPRESSION:
+    return "SPLICE_EXPRESSION";
   case NodeKind::CALL_EXPRESSION:
     return "CALL_EXPRESSION";
   case NodeKind::VARIABLE_EXPRESSION:
@@ -3035,6 +3039,12 @@ bool Parser::parse_primary_expression(VM& vm, std::uint32_t& node, Value* out,
       advance(1);
     } else {
       while (true) {
+        const std::size_t argument_start = position;
+        const bool spliced = remaining().starts_with("..");
+        if (spliced) {
+          advance(2);
+          skip_ws();
+        }
         std::uint32_t argument_node = 0;
         Value argument_value = Value::nil();
         GCRoot argument_value_root(vm.heap, &argument_value);
@@ -3044,10 +3054,20 @@ bool Parser::parse_primary_expression(VM& vm, std::uint32_t& node, Value* out,
                                    out != nullptr ? &argument_warnings : nullptr, true, 0, false) ||
             argument_node == 0) {
           if (!failure) {
-            fail("call: expected an argument");
+            fail(spliced ? "call: expected an expression after '..'"
+                         : "call: expected an argument");
           }
           restore_state(saved);
           return false;
+        }
+        if (spliced) {
+          const SourceLocation splice_location = make_location(argument_start, position);
+          argument_node = add_node(NodeKind::SPLICE_EXPRESSION, argument_start, position, {}, "..",
+                                   0, {argument_node});
+          if (out != nullptr) {
+            const std::array<Value, 1> fields{argument_value};
+            argument_value = make_ctor_value(vm, "splice", fields, splice_location);
+          }
         }
         arg_nodes.push_back(argument_node);
         if (out != nullptr) {
@@ -3169,15 +3189,37 @@ bool Parser::parse_let_statement(VM& vm, std::uint32_t& node, Value* out,
   }
   advance(3);
   skip_ws();
-  const std::size_t name_start = position;
-  auto name = parse_name();
-  if (!name) {
-    fail("let: expected a name");
-    restore_state(saved);
-    return false;
+  struct LetName {
+    std::string name;
+    std::size_t start = 0;
+    std::size_t end = 0;
+  };
+  std::vector<LetName> names;
+  while (true) {
+    const std::size_t name_start = position;
+    auto name = parse_name();
+    if (!name) {
+      fail("let: expected a name");
+      restore_state(saved);
+      return false;
+    }
+    const std::size_t name_end = position;
+    for (const LetName& existing : names) {
+      if (existing.name == *name) {
+        fail("let: duplicate binding name");
+        restore_state(saved);
+        return false;
+      }
+    }
+    names.push_back(LetName{std::move(*name), name_start, name_end});
+    skip_ws();
+    if (!at_end() && peek() == ',') {
+      advance(1);
+      skip_ws();
+      continue;
+    }
+    break;
   }
-  const std::size_t name_end = position;
-  skip_ws();
   if (at_end() || peek() != '=') {
     fail("let: expected '='");
     restore_state(saved);
@@ -3200,13 +3242,41 @@ bool Parser::parse_let_statement(VM& vm, std::uint32_t& node, Value* out,
     return false;
   }
   const SourceLocation location = make_location(saved.position, position);
-  const SourceLocation name_location = make_location(name_start, name_end);
-  node = add_node(NodeKind::LET_STATEMENT, saved.position, position, *name,
-                  std::string_view(source).substr(name_start, name_end - name_start), 0,
-                  {expression_node});
+  if (names.size() == 1) {
+    const LetName& name = names.front();
+    const SourceLocation name_location = make_location(name.start, name.end);
+    node = add_node(NodeKind::LET_STATEMENT, saved.position, position, name.name,
+                    std::string_view(source).substr(name.start, name.end - name.start), 0,
+                    {expression_node});
+    if (out != nullptr) {
+      const Value name_value = Value::from_symbol(vm.intern(name.name), name_location);
+      const std::array<Value, 2> fields{name_value, expression_value};
+      *out = make_ctor_value(vm, "let", fields, location);
+      register_value(*out, node);
+      if (warnings != nullptr) {
+        warnings->insert(warnings->end(), expression_warnings.begin(), expression_warnings.end());
+      }
+    }
+    return true;
+  }
+  std::vector<std::uint32_t> binding_nodes;
+  for (const LetName& name : names) {
+    binding_nodes.push_back(
+        add_node(NodeKind::LET_BINDING, name.start, name.end, name.name,
+                 std::string_view(source).substr(name.start, name.end - name.start)));
+  }
+  binding_nodes.push_back(expression_node);
+  node = add_node(NodeKind::LET_STATEMENT, saved.position, position, {}, {}, 0,
+                  std::move(binding_nodes));
   if (out != nullptr) {
-    const Value name_value = Value::from_symbol(vm.intern(*name), name_location);
-    const std::array<Value, 2> fields{name_value, expression_value};
+    std::vector<Value> fields;
+    GCRoot fields_root(vm.heap, &fields);
+    fields.reserve(names.size() + 1);
+    for (const LetName& name : names) {
+      fields.push_back(
+          Value::from_symbol(vm.intern(name.name), make_location(name.start, name.end)));
+    }
+    fields.push_back(expression_value);
     *out = make_ctor_value(vm, "let", fields, location);
     register_value(*out, node);
     if (warnings != nullptr) {
@@ -4370,15 +4440,29 @@ struct Lowerer {
     const auto kids = children(n);
     if (kids.empty())
       return;
+    std::vector<Value> fields;
+    GCRoot fields_root(vm.heap, &fields);
+    NodeId expr_id = kids.back();
+    if (!kids.empty() && node(kids.front()).kind == NodeKind::LET_BINDING) {
+      for (NodeId child : kids) {
+        const Node& binding = node(child);
+        if (binding.kind != NodeKind::LET_BINDING)
+          continue;
+        fields.push_back(
+            Value::from_symbol(vm.intern(cst.name_of(binding)), make_location(binding)));
+      }
+    } else {
+      fields.push_back(Value::from_symbol(vm.intern(cst.name_of(n)), make_location(n)));
+      expr_id = kids.front();
+    }
     std::vector<Value> expr_values;
     GCRoot expr_values_root(vm.heap, &expr_values);
-    lower_expression(kids[0], expr_values);
+    lower_expression(expr_id, expr_values);
     if (expr_values.empty())
       expr_values.push_back(Value::nil(make_location(n)));
-    Value expr = expr_values.front();
-    std::array<Value, 2> fields{Value::from_symbol(vm.intern(cst.name_of(n)), make_location(n)),
-                                expr};
-    emissions.push_back(make_ctor("let", fields, make_location(n)));
+    fields.push_back(expr_values.front());
+    emissions.push_back(
+        make_ctor("let", std::span<const Value>(fields.data(), fields.size()), make_location(n)));
     emissions.insert(emissions.end(), expr_values.begin() + 1, expr_values.end());
   }
 
@@ -4912,6 +4996,19 @@ struct Lowerer {
     case NodeKind::UNQUOTE_EXPRESSION:
       lower_quote_expression(id, emissions);
       return;
+    case NodeKind::SPLICE_EXPRESSION: {
+      std::vector<Value> values;
+      GCRoot values_root(vm.heap, &values);
+      for (NodeId child : children(n)) {
+        lower_expression(child, values);
+      }
+      if (values.empty())
+        values.push_back(Value::nil(make_location(n)));
+      const std::array<Value, 1> fields{values.front()};
+      emissions.push_back(make_ctor("splice", fields, make_location(n)));
+      emissions.insert(emissions.end(), values.begin() + 1, values.end());
+      return;
+    }
     case NodeKind::UNARY_EXPRESSION:
     case NodeKind::OR_EXPRESSION:
     case NodeKind::AND_EXPRESSION:

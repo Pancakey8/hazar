@@ -821,6 +821,7 @@ void register_constructors(VM& vm) {
 
 void register_functions(VM& vm) {
   vm.let_symbol = vm.intern("let");
+  vm.splice_symbol = vm.intern("splice");
   vm.block_symbol = vm.intern("block");
   vm.argblock_symbol = vm.intern("argblock");
   vm.emit_symbol = vm.intern("emit");

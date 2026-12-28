@@ -1,0 +1,1 @@
+\do(\let(\sym(x), \sym(y), \add(1, 2)), \let(\sym(a), \sym(b), \sym(c), \m()))

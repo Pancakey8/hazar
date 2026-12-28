@@ -85,6 +85,7 @@ struct VM {
   std::optional<SymbolId> error_symbol;
   std::optional<SymbolId> warn_symbol;
   std::optional<SymbolId> let_symbol;
+  std::optional<SymbolId> splice_symbol;
   std::optional<SymbolId> block_symbol;
   std::optional<SymbolId> argblock_symbol;
   std::optional<SymbolId> emit_symbol;
@@ -133,6 +134,7 @@ struct VM {
   bool declare_function(SymbolId symbol, Function function);
   const Function* lookup_function(SymbolId symbol) const;
   void push_binding(SymbolId symbol, Value value, Upvalue* upvalue = nullptr);
+  bool can_declare_binding(SymbolId symbol) const;
   bool declare_binding(SymbolId symbol, Value value);
   bool assign_binding(SymbolId symbol, Value value);
   std::optional<Value> lookup_binding(SymbolId symbol) const;

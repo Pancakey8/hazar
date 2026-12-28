@@ -38,6 +38,7 @@ export const CONTEXT_KINDS = new Set([
   "GROUPED_EXPRESSION",
   "QUOTE_EXPRESSION",
   "UNQUOTE_EXPRESSION",
+  "SPLICE_EXPRESSION",
   "CALL_EXPRESSION",
   "VARIABLE_EXPRESSION",
   "MEMBER_EXPRESSION",
@@ -67,6 +68,7 @@ const LEAF_CLASSES = {
   SYMBOL_VALUE: "token--identifier",
   LITERAL_BACKSLASH: "token--escape",
   BIND_PATTERN: "token--declaration",
+  LET_BINDING: "token--declaration",
 };
 
 const LEADING_KEYWORDS = {

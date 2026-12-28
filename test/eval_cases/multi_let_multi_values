@@ -1,0 +1,15 @@
+::
+fun triple() {
+  emit 10
+  emit 20
+  emit 30
+}
+let a, b, c, d = triple()
+let e, f = 9
+::
+\a
+\b
+\c
+\d
+\e
+\f

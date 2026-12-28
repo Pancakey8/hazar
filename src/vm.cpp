@@ -67,9 +67,9 @@ bool VM::define_function(std::string_view name, Function function, bool redefine
 
 bool VM::is_special_operator(SymbolId symbol) const {
   const std::initializer_list<std::optional<SymbolId>> specials = {
-      let_symbol,   block_symbol, argblock_symbol, emit_symbol,     throw_symbol, exit_symbol,
-      label_symbol, array_symbol, defun_symbol,    defmacro_symbol, set_symbol,   match_symbol,
-      type_symbol,  at_symbol,    quote_symbol,    unquote_symbol,
+      let_symbol,   splice_symbol, block_symbol, argblock_symbol, emit_symbol,     throw_symbol,
+      exit_symbol,  label_symbol,  array_symbol, defun_symbol,    defmacro_symbol, set_symbol,
+      match_symbol, type_symbol,   at_symbol,    quote_symbol,    unquote_symbol,
   };
   for (const std::optional<SymbolId>& special : specials) {
     if (special && *special == symbol) {
@@ -283,13 +283,20 @@ void VM::push_binding(SymbolId symbol, Value value, Upvalue* upvalue) {
   bindings.push_back(Binding{symbol, value, upvalue});
 }
 
-bool VM::declare_binding(SymbolId symbol, Value value) {
+bool VM::can_declare_binding(SymbolId symbol) const {
   const CallFrame& frame = call_stack.back();
   const std::size_t start = frame.binding_top + frame.capture_count;
   for (std::size_t i = bindings.size(); i > start; --i) {
     if (bindings[i - 1].symbol == symbol) {
       return false;
     }
+  }
+  return true;
+}
+
+bool VM::declare_binding(SymbolId symbol, Value value) {
+  if (!can_declare_binding(symbol)) {
+    return false;
   }
   bindings.push_back(Binding{symbol, value});
   return true;

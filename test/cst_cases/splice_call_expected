@@ -1,0 +1,8 @@
+DOCUMENT 0..23
+  EXPRESSION_ESCAPE 0..22 text="\\"
+    CALL_EXPRESSION 1..22 name="add" text="add"
+      SPLICE_EXPRESSION 5..18 text=".."
+        CALL_EXPRESSION 7..18 name="array" text="array"
+          INT_LITERAL 13..14 text="1"
+          INT_LITERAL 16..17 text="2"
+      INT_LITERAL 20..21 text="3"

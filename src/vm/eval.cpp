@@ -268,10 +268,12 @@ struct TouchScan {
     }
     const SymbolId symbol = value.object->ctor_symbol;
     const std::span<Value> fields = value.object->fields();
-    if (vm.let_symbol && symbol == *vm.let_symbol && fields.size() == 2) {
-      scan(fields[1], depth, capture_work);
-      if (fields[0].is_symbol()) {
-        scopes[depth].push_back(fields[0].symbol);
+    if (vm.let_symbol && symbol == *vm.let_symbol && fields.size() >= 2) {
+      scan(fields.back(), depth, capture_work);
+      for (std::size_t i = 0; i + 1 < fields.size(); ++i) {
+        if (fields[i].is_symbol()) {
+          scopes[depth].push_back(fields[i].symbol);
+        }
       }
       return;
     }
@@ -443,6 +445,53 @@ struct TouchScan {
   }
 };
 
+bool is_splice_node(const VM& vm, const Value& value) {
+  return vm.splice_symbol && value.is_object() && value.object != nullptr &&
+         value.object->ctor_symbol == *vm.splice_symbol;
+}
+
+void append_splice_expansion(const Value& value, std::vector<Value>& out) {
+  if (value.is_array() && value.array != nullptr) {
+    for (const Value& element : value.array->elements()) {
+      out.push_back(element);
+    }
+    return;
+  }
+  if (value.is_object() && value.object != nullptr) {
+    for (const Value& field : value.object->fields()) {
+      out.push_back(field);
+    }
+    return;
+  }
+  out.push_back(value);
+}
+
+Evaluation evaluate_splice_operand(VM& vm, const Value& node) {
+  if (!node.is_object() || node.object == nullptr) {
+    return make_error(vm, "splice expects one argument", node.source);
+  }
+  const std::span<Value> fields = node.object->fields();
+  if (fields.size() != 1) {
+    return make_error(vm, "splice expects one argument", node.source);
+  }
+  Evaluation child = evaluate_node(vm, fields[0]);
+  if (!child.status.is_normal()) {
+    return child;
+  }
+  Evaluation result;
+  result.diagnostics = std::move(child.diagnostics);
+  if (child.values.size() == 1 &&
+      ((child.values[0].is_array() && child.values[0].array != nullptr) ||
+       (child.values[0].is_object() && child.values[0].object != nullptr))) {
+    append_splice_expansion(child.values[0], result.values);
+  } else {
+    result.values = std::move(child.values);
+  }
+  return result;
+}
+
+Evaluation evaluate_splice(VM& vm, const Value& node) { return evaluate_splice_operand(vm, node); }
+
 Evaluation evaluate_symbol(VM& vm, const Value& value) {
   Evaluation result;
   if (const auto bound = vm.lookup_binding(value.symbol)) {
@@ -457,25 +506,39 @@ Evaluation evaluate_symbol(VM& vm, const Value& value) {
 
 Evaluation evaluate_let(VM& vm, const Value& node) {
   const std::span<Value> fields = node.object->fields();
-  if (fields.size() != 2) {
-    return make_error(vm, "let expects two arguments", node.source);
+  if (fields.size() < 2) {
+    return make_error(vm, "let expects at least two arguments", node.source);
   }
-  if (!fields[0].is_symbol()) {
-    return make_error(vm, "let expects a symbol name", node.source);
+  const std::size_t name_count = fields.size() - 1;
+  for (std::size_t i = 0; i < name_count; ++i) {
+    if (!fields[i].is_symbol()) {
+      return make_error(vm, "let expects a symbol name", node.source);
+    }
+    for (std::size_t j = 0; j < i; ++j) {
+      if (fields[j].symbol == fields[i].symbol) {
+        return make_error(vm, "duplicate variable name in let", node.source);
+      }
+    }
+    if (!vm.can_declare_binding(fields[i].symbol)) {
+      return make_error(vm, "variable already defined", node.source);
+    }
   }
-  Evaluation rhs = evaluate_node(vm, fields[1]);
+  Evaluation rhs = evaluate_node(vm, fields.back());
   if (rhs.status.is_exit()) {
     return rhs;
   }
-  Value bound = Value::nil(fields[1].source);
-  if (!rhs.status.is_interrupt() && !rhs.values.empty()) {
-    bound = rhs.values.front();
-  }
-  if (!vm.declare_binding(fields[0].symbol, bound)) {
-    return make_error(vm, "variable already defined", node.source);
-  }
   Evaluation result;
-  result.values.push_back(bound);
+  result.values.reserve(name_count);
+  for (std::size_t i = 0; i < name_count; ++i) {
+    Value bound = Value::nil(fields[i].source);
+    if (!rhs.status.is_interrupt() && i < rhs.values.size()) {
+      bound = rhs.values[i];
+    }
+    if (!vm.declare_binding(fields[i].symbol, bound)) {
+      return make_error(vm, "variable already defined", node.source);
+    }
+    result.values.push_back(bound);
+  }
   result.diagnostics = std::move(rhs.diagnostics);
   if (rhs.status.is_interrupt()) {
     result.diagnostics.push_back(rhs.error);
@@ -1263,6 +1326,59 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
     return result;
   }
   const SymbolId symbol = value.object->ctor_symbol;
+  if (vm.splice_symbol && symbol == *vm.splice_symbol) {
+    return evaluate_splice(vm, value);
+  }
+  if (vm.splice_symbol && vm.is_special_operator(symbol)) {
+    const std::span<Value> fields = value.object->fields();
+    bool has_splice = false;
+    for (const Value& field : fields) {
+      if (is_splice_node(vm, field)) {
+        has_splice = true;
+        break;
+      }
+    }
+    if (has_splice) {
+      std::vector<Value> expanded;
+      std::vector<Value> diagnostics;
+      GCRoot expanded_root(vm.heap, &expanded);
+      GCRoot diagnostics_root(vm.heap, &diagnostics);
+      bool has_error = false;
+      Value first_error = Value::nil();
+      GCRoot first_error_root(vm.heap, &first_error);
+      for (const Value& field : fields) {
+        if (!is_splice_node(vm, field)) {
+          expanded.push_back(field);
+          continue;
+        }
+        Evaluation spliced = evaluate_splice_operand(vm, field);
+        if (spliced.status.is_exit()) {
+          return spliced;
+        }
+        diagnostics.insert(diagnostics.end(), spliced.diagnostics.begin(),
+                           spliced.diagnostics.end());
+        if (spliced.status.is_interrupt()) {
+          if (!has_error) {
+            first_error = spliced.error;
+            has_error = true;
+          }
+          continue;
+        }
+        expanded.insert(expanded.end(), spliced.values.begin(), spliced.values.end());
+      }
+      if (has_error) {
+        Evaluation result;
+        result.status = Result::interrupt();
+        result.error = first_error;
+        return result;
+      }
+      Value expanded_node = vm.make_object(symbol, expanded, value.source);
+      GCRoot expanded_node_root(vm.heap, expanded_node);
+      Evaluation result = evaluate_node(vm, expanded_node);
+      result.diagnostics.insert(result.diagnostics.begin(), diagnostics.begin(), diagnostics.end());
+      return result;
+    }
+  }
   if (vm.set_symbol && symbol == *vm.set_symbol) {
     return evaluate_set(vm, value);
   }
@@ -1303,8 +1419,40 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   if (macro != nullptr && macro->is_macro) {
     const Function& callee = *macro;
     const std::span<Value> fields = value.object->fields();
-    std::vector<Value> adjusted(fields.begin(), fields.end());
+    std::vector<Value> adjusted;
     GCRoot adjusted_root(vm.heap, &adjusted);
+    std::vector<Value> splice_diagnostics;
+    GCRoot splice_diagnostics_root(vm.heap, &splice_diagnostics);
+    Value splice_error = Value::nil();
+    bool has_splice_error = false;
+    GCRoot splice_error_root(vm.heap, &splice_error);
+    adjusted.reserve(fields.size());
+    for (const Value& field : fields) {
+      if (!is_splice_node(vm, field)) {
+        adjusted.push_back(field);
+        continue;
+      }
+      Evaluation spliced = evaluate_splice_operand(vm, field);
+      if (spliced.status.is_exit()) {
+        return spliced;
+      }
+      splice_diagnostics.insert(splice_diagnostics.end(), spliced.diagnostics.begin(),
+                                spliced.diagnostics.end());
+      if (spliced.status.is_interrupt()) {
+        if (!has_splice_error) {
+          splice_error = spliced.error;
+          has_splice_error = true;
+        }
+        continue;
+      }
+      adjusted.insert(adjusted.end(), spliced.values.begin(), spliced.values.end());
+    }
+    if (has_splice_error) {
+      Evaluation result;
+      result.status = Result::interrupt();
+      result.error = splice_error;
+      return result;
+    }
     std::vector<Value> arity_diagnostics;
     GCRoot arity_root(vm.heap, &arity_diagnostics);
     adjust_arity(vm, callee, adjusted, arity_diagnostics, value.source);
@@ -1329,7 +1477,9 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
     GCRoot macro_diagnostics_root(vm.heap, &macro_diagnostics);
     split_emissions(vm, macro_emissions, macro_values, macro_diagnostics);
     Evaluation result;
-    result.diagnostics = std::move(arity_diagnostics);
+    result.diagnostics = std::move(splice_diagnostics);
+    result.diagnostics.insert(result.diagnostics.end(), arity_diagnostics.begin(),
+                              arity_diagnostics.end());
     if (callee.expand_emissions) {
       MacroEvaluationGuard macro_guard(vm);
       for (const Value& macro_value : macro_values) {
@@ -1358,6 +1508,23 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   const std::span<Value> call_fields = value.object->fields();
   for (std::size_t field_index = 0; field_index < call_fields.size(); ++field_index) {
     const Value& field = call_fields[field_index];
+    if (is_splice_node(vm, field)) {
+      Evaluation spliced = evaluate_splice_operand(vm, field);
+      if (spliced.status.is_exit()) {
+        return spliced;
+      }
+      if (spliced.status.is_interrupt()) {
+        if (!has_error) {
+          first_error = spliced.error;
+          has_error = true;
+        }
+        continue;
+      }
+      field_diagnostics.insert(field_diagnostics.end(), spliced.diagnostics.begin(),
+                               spliced.diagnostics.end());
+      args.insert(args.end(), spliced.values.begin(), spliced.values.end());
+      continue;
+    }
     Evaluation child = evaluate_node(vm, field);
     if (child.status.is_exit()) {
       return child;

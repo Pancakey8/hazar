@@ -1,0 +1,11 @@
+DOCUMENT 0..30
+  STATEMENT_BLOCK 0..30
+    STATEMENT_MARKER 0..3 text="::\n"
+    LET_STATEMENT 3..26
+      LET_BINDING 7..8 name="x" text="x"
+      LET_BINDING 10..11 name="y" text="y"
+      LET_BINDING 13..14 name="z" text="z"
+      CALL_EXPRESSION 17..26 name="add" text="add"
+        INT_LITERAL 21..22 text="1"
+        INT_LITERAL 24..25 text="2"
+    STATEMENT_MARKER 27..30 text="::\n"
