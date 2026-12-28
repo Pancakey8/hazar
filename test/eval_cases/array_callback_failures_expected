@@ -1,0 +1,19 @@
+"map"
+\nil
+"filter"
+\nil
+"fold"
+\nil
+"forall"
+\nil
+"exists"
+\nil
+"find"
+\nil
+\array(1, 2, 3)
+\error("map fail")
+\error("filter fail")
+\error("fold fail")
+\error("forall fail")
+\error("exists fail")
+\error("find fail")

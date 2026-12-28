@@ -1,0 +1,47 @@
+::
+let a = array(1, 2, 3, 4)
+let m = map(a, |x| { add(x, 10) })
+emit m
+emit a
+emit eq(a, m)
+let orig = array(1, 2)
+let mapped = map(orig, |x| { add(x, 1) })
+append(mapped, 99)
+emit orig
+emit mapped
+let e = array(1, 2, 3, 4)
+let same = each(e, |x| { mult(x, 2) })
+emit eq(e, same)
+emit e
+let e2 = array(1, 2)
+each(e2, |x| {
+  emit x
+  add(x, 100)
+})
+emit e2
+let f = array(1, 2, 3, 4)
+let filtered = filter(f, |x| { greater(x, 2) })
+emit filtered
+emit f
+append(filtered, 99)
+emit f
+emit filtered
+emit map(array(), |x| { x })
+emit filter(array(), |x| { true })
+emit map(array(1, 2), || { emit 7 42 })
+emit map(array(1, 2), |x| {
+  emit x
+  emit add(x, 10)
+})
+emit filter(array(1, 2), |x| {
+  emit false
+  eq(x, 2)
+})
+emit map(array(1, 2), || { emit warn("w") })
+emit map(array(1, 2), |x| { })
+emit filter(array(1, 2), |x| { })
+let b = array(10)
+emit map(b, |x| { x })
+emit b
+emit filter(array(0, "", "", false, nil, array()), |x| { x })
+::

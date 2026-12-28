@@ -1,0 +1,25 @@
+\array(\array(1, 2), \array(3, 4), \array(5))
+\array(\array(1, 2), \array(3, 4))
+\array(\array(1, 2))
+\array()
+\array(\array(1, 2, 3))
+4
+2
+2
+1
+\array(1, 2, \array(3, \array(4)), 5)
+\array(1, \array(2, \array(3, \array(4))), 5)
+\array(1, 2, 3, \array(4), 5)
+\array(1, 2, 3, 4, 5)
+\array(1, 2, 3, 4, 5)
+\array(1, \array(2, 3))
+\true
+\false
+\array()
+\array(1, 2, 3)
+\array(\array(1, "a"), \array(2, "b"))
+\array(\array(1, "a", \true))
+\array()
+\false
+\array(1, 2)
+\array(1, 2, 3)

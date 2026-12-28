@@ -1,0 +1,28 @@
+::
+let a = array(1, 2)
+let b = array(3, 4)
+let c = concat(a, b)
+emit c
+emit eq(a, c)
+emit eq(b, c)
+emit eq(a, concat(a))
+emit concat(a)
+emit concat(a, array(), b)
+let copy = concat(a, b)
+append(copy, 5)
+emit copy
+emit len(c)
+emit len(a)
+emit len(b)
+let d = array(1, 2)
+let same = append(d)
+emit eq(d, same)
+emit d
+let e = append(d, 5, 6)
+emit eq(d, e)
+emit d
+emit at(d, 2)
+emit at(d, 3)
+let f = array("x")
+emit append(f, 1, array(2))
+::

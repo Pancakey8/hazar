@@ -1,0 +1,21 @@
+\array(4, 3, 2, 1, 5)
+\array(4, 3, 2, 1)
+\false
+\array(4, 3, 2, 1, 5)
+4
+4
+5
+\true
+\array(4, 3, 2, 1)
+\false
+\array()
+\array(9)
+\array(\array(0, "a"), \array(1, "b"), \array(2, "c"))
+\array()
+1
+20
+\false
+\false
+3
+2
+8

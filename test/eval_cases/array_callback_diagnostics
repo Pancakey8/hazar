@@ -1,0 +1,37 @@
+::
+let a = array(1, 2)
+emit map(a, |x| {
+  throw warn("map")
+  add(x, 10)
+})
+emit filter(a, |x| {
+  throw warn("filter")
+  true
+})
+emit fold(a, 0, |acc, x| {
+  throw warn("fold")
+  add(acc, x)
+})
+emit sort(a, |x, y| {
+  throw warn("sort")
+  sub(x, y)
+})
+emit uniques(a, |x, y| {
+  throw warn("uniques")
+  sub(x, y)
+})
+emit forall(a, |x| {
+  throw warn("forall")
+  true
+})
+emit exists(a, |x| {
+  throw warn("exists")
+  false
+})
+emit find(a, |x| {
+  throw warn("find")
+  eq(x, 2)
+})
+emit map(array(1, 2), |x, y| { x })
+emit fold(a, |acc, x, extra| { acc })
+::

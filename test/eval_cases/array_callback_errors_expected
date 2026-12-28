@@ -1,0 +1,73 @@
+\error("slice expects an array")
+" "
+\error("slice expects an integer start")
+" "
+\error("slice expects an integer end")
+" "
+\error("concat expects arrays")
+" "
+\error("concat expects arrays")
+" "
+\error("concat expects arrays")
+" "
+\error("append expects an array")
+" "
+\error("reverse expects an array")
+" "
+\error("reversed expects an array")
+" "
+\error("chunk expects an array")
+" "
+\error("chunk expects a positive integer size")
+" "
+\error("chunk expects a positive integer size")
+" "
+\error("chunk expects a positive integer size")
+" "
+\error("flatten expects an array")
+" "
+\error("flatten expects a non-negative depth")
+" "
+\error("flatten expects an integer depth")
+" "
+\error("zip expects arrays")
+" "
+\error("zip expects arrays")
+" "
+\error("enumerate expects an array")
+" "
+\error("map expects an array")
+" "
+\error("map expects a closure")
+" "
+\error("each expects an array")
+" "
+\error("filter expects a closure")
+" "
+\error("fold expects an array")
+" "
+\error("fold expects a closure")
+" "
+\error("fold expects a closure")
+" "
+\error("forall expects a closure")
+" "
+\error("exists expects an array")
+" "
+\error("find expects a closure")
+" "
+\error("sort expects an array")
+" "
+\error("sort expects a closure comparator")
+" "
+\error("incomparable types")
+" "
+\error("incomparable types")
+" "
+\error("sort comparator expects a number")
+" "
+\error("sort comparator returned NaN")
+" "
+\error("dedup comparator expects a number")
+" "
+\error("uniques comparator returned NaN")

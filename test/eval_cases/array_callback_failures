@@ -1,0 +1,52 @@
+::
+let a = array(1, 2, 3)
+let m = quiet(map(a, |x| {
+  when(eq(x, 2)) {
+    throw error("map fail")
+  }
+  add(x, 1)
+}))
+emit "map"
+emit m
+let f = quiet(filter(a, |x| {
+  when(eq(x, 2)) {
+    throw error("filter fail")
+  }
+  true
+}))
+emit "filter"
+emit f
+let fo = quiet(fold(a, 0, |acc, x| {
+  when(eq(x, 2)) {
+    throw error("fold fail")
+  }
+  add(acc, x)
+}))
+emit "fold"
+emit fo
+let fa = quiet(forall(a, |x| {
+  when(eq(x, 2)) {
+    throw error("forall fail")
+  }
+  true
+}))
+emit "forall"
+emit fa
+let ex = quiet(exists(a, |x| {
+  when(eq(x, 2)) {
+    throw error("exists fail")
+  }
+  false
+}))
+emit "exists"
+emit ex
+let fi = quiet(find(a, |x| {
+  when(eq(x, 2)) {
+    throw error("find fail")
+  }
+  false
+}))
+emit "find"
+emit fi
+emit a
+::

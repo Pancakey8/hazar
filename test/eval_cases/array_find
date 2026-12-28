@@ -1,0 +1,35 @@
+::
+let a = array(10, 20, 30, 40)
+let i, ok = find(a, |x| { greater(x, 15) })
+emit i
+emit ok
+let j, found = find(a, |x| { greater(x, 100) })
+emit j
+emit found
+let k, none = find(array(), |x| { true })
+emit k
+emit none
+let calls = 0
+let idx, hit = find(a, |x| {
+  calls = add(calls, 1)
+  eq(x, 30)
+})
+emit idx
+emit hit
+emit calls
+let value, ok2 = find(array("a", "b"), |x| { eq(x, "b") })
+emit value
+emit ok2
+let first, yes = find(array(1, 2), |x| {
+  emit false
+  greater(x, 0)
+})
+emit first
+emit yes
+let zero, truthy_hit = find(array(0, 1), |x| { x })
+emit zero
+emit truthy_hit
+let no, false_hit = find(array(1, 2), |x| { nil })
+emit no
+emit false_hit
+::

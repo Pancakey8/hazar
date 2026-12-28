@@ -1,0 +1,123 @@
+::
+let a = array(1, 2, 3)
+let b = a
+let reached = 0
+outer: {
+  each(a, |x| {
+    when(eq(x, 2)) {
+      exit outer
+    }
+    throw warn("before exit")
+    add(x, 10)
+  })
+  reached = 1
+}
+emit "each"
+emit b
+emit reached
+let c = array(3, 1, 2)
+let d = c
+let reached2 = 0
+outer2: {
+  sort(c, |x, y| {
+    when(eq(x, 2)) {
+      exit outer2
+    }
+    sub(x, y)
+  })
+  reached2 = 1
+}
+emit "sort"
+emit d
+emit reached2
+let e = array(1, 2, 1)
+let g = e
+let reached3 = 0
+outer3: {
+  dedup(e, |x, y| {
+    when(eq(x, 2)) {
+      exit outer3
+    }
+    sub(x, y)
+  })
+  reached3 = 1
+}
+emit "dedup"
+emit g
+emit reached3
+let h = array(1, 2, 1)
+let reached4 = 0
+outer4: {
+  map(h, |x| {
+    when(eq(x, 2)) {
+      exit outer4
+    }
+    add(x, 10)
+  })
+  reached4 = 1
+}
+emit "map"
+emit h
+emit reached4
+let reached5 = 0
+outer5: {
+  filter(h, |x| {
+    when(eq(x, 2)) {
+      exit outer5
+    }
+    true
+  })
+  reached5 = 1
+}
+emit "filter"
+emit h
+emit reached5
+let reached6 = 0
+outer6: {
+  fold(h, 0, |acc, x| {
+    when(eq(x, 2)) {
+      exit outer6
+    }
+    add(acc, x)
+  })
+  reached6 = 1
+}
+emit "fold"
+emit reached6
+let reached7 = 0
+outer7: {
+  forall(h, |x| {
+    when(eq(x, 2)) {
+      exit outer7
+    }
+    true
+  })
+  reached7 = 1
+}
+emit "forall"
+emit reached7
+let reached8 = 0
+outer8: {
+  exists(h, |x| {
+    when(eq(x, 2)) {
+      exit outer8
+    }
+    false
+  })
+  reached8 = 1
+}
+emit "exists"
+emit reached8
+let reached9 = 0
+outer9: {
+  find(h, |x| {
+    when(eq(x, 2)) {
+      exit outer9
+    }
+    false
+  })
+  reached9 = 1
+}
+emit "find"
+emit reached9
+::

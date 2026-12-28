@@ -1,0 +1,31 @@
+::
+let a = array(3, 1, 2)
+emit sorted(a)
+emit a
+let b = array(3, 1, 2)
+let same = sort(b)
+emit eq(b, same)
+emit b
+let copy = sorted(a)
+append(copy, 4)
+emit a
+emit copy
+emit sorted(array("b", "a", "c"))
+emit sorted(array(2, 1.5, 3, 0.5))
+emit sorted(array(3, 1, 2), |x, y| { sub(y, x) })
+emit sorted(array(3, 1, 2), |x, y| { sub(mult(y, 1.0), x) })
+emit sorted(array(2, 1), |x, y| {
+  emit 99
+  sub(x, y)
+})
+emit sorted(array(), |x, y| { sub(x, y) })
+emit sorted(array(5), |x, y| { sub(x, y) })
+let stable = array(array(1, "a"), array(2, "b"), array(1, "c"))
+let sorted_stable = sorted(stable, |x, y| { sub(at(x, 0), at(y, 0)) })
+emit at(at(sorted_stable, 0), 1)
+emit at(at(sorted_stable, 1), 1)
+emit at(at(sorted_stable, 2), 1)
+let stable_values = sorted(array(2.0, 1, 2, 1.0))
+emit stable_values
+emit eq(b, sort(b))
+::

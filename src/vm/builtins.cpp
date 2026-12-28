@@ -895,6 +895,867 @@ Result pop_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions
   return Result::normal();
 }
 
+Result named_error(VM& vm, std::vector<Value>& emissions, std::string_view name,
+                   std::string_view suffix, SourceLocation location) {
+  std::string message(name);
+  message.append(suffix);
+  return emit_error(vm, emissions, message, location);
+}
+
+bool array_size_valid(std::size_t count) {
+  return count <= (std::numeric_limits<std::size_t>::max() - sizeof(Buffer)) / sizeof(Value);
+}
+
+Array* make_array_copy(VM& vm, std::span<const Value> values, bool& fits) {
+  fits = array_size_valid(values.size());
+  if (!fits) {
+    return nullptr;
+  }
+  GCRoot values_root(vm.heap, values);
+  Array* array = vm.heap.allocate_array(values.size());
+  GCRoot array_root(vm.heap, &array->header);
+  std::span<Value> slots = array->slots();
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    slots[i] = values[i];
+  }
+  array->length = values.size();
+  return array;
+}
+
+Result emit_new_array(VM& vm, std::span<const Value> values, SourceLocation location,
+                      std::vector<Value>& emissions) {
+  bool fits = false;
+  Array* array = make_array_copy(vm, values, fits);
+  if (!fits) {
+    return emit_error(vm, emissions, "array size overflow", location);
+  }
+  emissions.push_back(Value::from_array(array, location));
+  return Result::normal();
+}
+
+Result emit_empty_array(VM& vm, SourceLocation location, std::vector<Value>& emissions) {
+  return emit_new_array(vm, std::span<const Value>(), location, emissions);
+}
+
+void snapshot_array(const Value& array_value, std::vector<Value>& out) {
+  const Array* array = array_value.array;
+  out.reserve(array->length);
+  for (std::size_t i = 0; i < array->length; ++i) {
+    out.push_back(array->elements()[i]);
+  }
+}
+
+Value extract_callback_error(VM& vm, const std::vector<Value>& raw, SourceLocation location) {
+  if (vm.error_symbol) {
+    for (const Value& emission : raw) {
+      if (emission.is_object() && emission.object != nullptr &&
+          emission.object->ctor_symbol == *vm.error_symbol) {
+        return emission;
+      }
+    }
+  }
+  if (!raw.empty()) {
+    return raw.front();
+  }
+  return make_diagnostic(vm, vm.error_symbol, "evaluation failed", location);
+}
+
+Result invoke_array_callback(VM& vm, Closure* closure, std::span<Value> args,
+                             SourceLocation location, SymbolId work_symbol, Value& value,
+                             Value& error, std::vector<Value>& diagnostics,
+                             std::vector<Value>& emissions) {
+  std::vector<Value> raw;
+  GCRoot raw_root(vm.heap, &raw);
+  const Result status =
+      eval::invoke_closure_with_args(vm, closure, args, raw, location, work_symbol);
+  if (status.is_exit()) {
+    std::vector<Value> values;
+    std::vector<Value> callback_diagnostics;
+    GCRoot values_root(vm.heap, &values);
+    GCRoot callback_diagnostics_root(vm.heap, &callback_diagnostics);
+    eval::split_emissions(vm, raw, values, callback_diagnostics);
+    emissions.insert(emissions.end(), values.begin(), values.end());
+    diagnostics.insert(diagnostics.end(), callback_diagnostics.begin(), callback_diagnostics.end());
+    return status;
+  }
+  if (status.is_interrupt()) {
+    error = extract_callback_error(vm, raw, location);
+    return status;
+  }
+  std::vector<Value> values;
+  std::vector<Value> callback_diagnostics;
+  GCRoot values_root(vm.heap, &values);
+  GCRoot callback_diagnostics_root(vm.heap, &callback_diagnostics);
+  eval::split_emissions(vm, raw, values, callback_diagnostics);
+  value = values.empty() ? Value::nil(location) : values.back();
+  diagnostics.insert(diagnostics.end(), callback_diagnostics.begin(), callback_diagnostics.end());
+  return Result::normal();
+}
+
+Result commit_in_place(VM& vm, const Value& original, std::span<const Value> values,
+                       SourceLocation location, std::vector<Value>& emissions) {
+  if (!array_argument(original)) {
+    return emit_error(vm, emissions, "expected an array", location);
+  }
+  Array* array = original.array;
+  GCRoot array_root(vm.heap, &array->header);
+  GCRoot original_root(vm.heap, original);
+  GCRoot values_root(vm.heap, values);
+  if (!array_size_valid(values.size())) {
+    return emit_error(vm, emissions, "array size overflow", location);
+  }
+  const std::size_t old_length = array->length;
+  if (values.size() > array->capacity) {
+    vm.heap.array_reserve(*array, values.size());
+  }
+  std::span<Value> slots = array->slots();
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    slots[i] = values[i];
+  }
+  if (values.size() < old_length) {
+    for (std::size_t i = values.size(); i < old_length; ++i) {
+      slots[i] = Value::nil();
+    }
+  }
+  array->length = values.size();
+  emissions.push_back(original);
+  return Result::normal();
+}
+
+std::size_t clamp_slice_index(std::int64_t index, std::size_t length) {
+  if (index >= 0) {
+    const std::uint64_t value = static_cast<std::uint64_t>(index);
+    if (value >= static_cast<std::uint64_t>(length)) {
+      return length;
+    }
+    return static_cast<std::size_t>(value);
+  }
+  const std::uint64_t distance = static_cast<std::uint64_t>(-(index + 1)) + 1;
+  if (distance >= static_cast<std::uint64_t>(length)) {
+    return 0;
+  }
+  return length - static_cast<std::size_t>(distance);
+}
+
+Result slice_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.size() < 2 || args.size() > 3) {
+    return named_error(vm, emissions, "slice", " expects two or three arguments", location);
+  }
+  if (!array_argument(args[0])) {
+    return named_error(vm, emissions, "slice", " expects an array", location);
+  }
+  if (!args[1].is_int()) {
+    return named_error(vm, emissions, "slice", " expects an integer start", location);
+  }
+  if (args.size() == 3 && !args[2].is_int()) {
+    return named_error(vm, emissions, "slice", " expects an integer end", location);
+  }
+  const Array* array = args[0].array;
+  const std::size_t length = array->length;
+  const std::size_t start = clamp_slice_index(args[1].integer, length);
+  const std::size_t end = args.size() == 3 ? clamp_slice_index(args[2].integer, length) : length;
+  if (end <= start) {
+    return emit_empty_array(vm, location, emissions);
+  }
+  const std::size_t count = end - start;
+  const Value* base = array->elements().data() + start;
+  return emit_new_array(vm, std::span<const Value>(base, count), location, emissions);
+}
+
+Result concat_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                       SourceLocation location) {
+  if (args.empty()) {
+    return named_error(vm, emissions, "concat", " expects at least one array", location);
+  }
+  for (const Value& arg : args) {
+    if (!array_argument(arg)) {
+      return named_error(vm, emissions, "concat", " expects arrays", location);
+    }
+  }
+  std::size_t total = 0;
+  for (const Value& arg : args) {
+    const std::size_t length = arg.array->length;
+    if (length > std::numeric_limits<std::size_t>::max() - total) {
+      return emit_error(vm, emissions, "array size overflow", location);
+    }
+    total += length;
+  }
+  if (!array_size_valid(total)) {
+    return emit_error(vm, emissions, "array size overflow", location);
+  }
+  std::vector<Value> values;
+  values.reserve(total);
+  GCRoot values_root(vm.heap, &values);
+  for (const Value& arg : args) {
+    const Array* array = arg.array;
+    for (std::size_t i = 0; i < array->length; ++i) {
+      values.push_back(array->elements()[i]);
+    }
+  }
+  return emit_new_array(vm, values, location, emissions);
+}
+
+Result append_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                       SourceLocation location) {
+  if (args.empty() || !array_argument(args[0])) {
+    return named_error(vm, emissions, "append", " expects an array", location);
+  }
+  Array* array = args[0].array;
+  GCRoot array_root(vm.heap, &array->header);
+  GCRoot original_root(vm.heap, args[0]);
+  const std::size_t count = args.size() - 1;
+  if (count == 0) {
+    emissions.push_back(args[0]);
+    return Result::normal();
+  }
+  const std::size_t old_length = array->length;
+  if (count > std::numeric_limits<std::size_t>::max() - old_length) {
+    return emit_error(vm, emissions, "array size overflow", location);
+  }
+  const std::size_t new_length = old_length + count;
+  if (!array_size_valid(new_length)) {
+    return emit_error(vm, emissions, "array size overflow", location);
+  }
+  vm.heap.array_reserve(*array, new_length);
+  std::span<Value> slots = array->slots();
+  for (std::size_t i = 0; i < count; ++i) {
+    slots[old_length + i] = args[i + 1];
+  }
+  array->length = new_length;
+  emissions.push_back(args[0]);
+  return Result::normal();
+}
+
+Result reverse_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                        SourceLocation location, bool copy) {
+  const std::string_view name = copy ? "reversed" : "reverse";
+  if (args.empty() || !array_argument(args[0])) {
+    return named_error(vm, emissions, name, " expects an array", location);
+  }
+  Array* array = args[0].array;
+  if (!copy) {
+    GCRoot array_root(vm.heap, &array->header);
+    std::span<Value> slots = array->slots();
+    for (std::size_t i = 0; i < array->length / 2; ++i) {
+      std::swap(slots[i], slots[array->length - 1 - i]);
+    }
+    emissions.push_back(args[0]);
+    return Result::normal();
+  }
+  std::vector<Value> values;
+  values.reserve(array->length);
+  GCRoot values_root(vm.heap, &values);
+  const Array* input = args[0].array;
+  for (std::size_t i = input->length; i > 0; --i) {
+    values.push_back(input->elements()[i - 1]);
+  }
+  return emit_new_array(vm, values, location, emissions);
+}
+
+Result enumerate_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                          SourceLocation location) {
+  if (args.size() != 1 || !array_argument(args[0])) {
+    return named_error(vm, emissions, "enumerate", " expects an array", location);
+  }
+  const Array* array = args[0].array;
+  if (!array_size_valid(array->length)) {
+    return emit_error(vm, emissions, "array size overflow", location);
+  }
+  std::vector<Value> rows;
+  GCRoot rows_root(vm.heap, &rows);
+  rows.reserve(array->length);
+  for (std::size_t i = 0; i < array->length; ++i) {
+    const std::array<Value, 2> pair{Value::from_int(static_cast<std::int64_t>(i), location),
+                                    array->elements()[i]};
+    bool fits = false;
+    Array* row = make_array_copy(vm, pair, fits);
+    if (!fits) {
+      return emit_error(vm, emissions, "array size overflow", location);
+    }
+    rows.push_back(Value::from_array(row, location));
+  }
+  return emit_new_array(vm, rows, location, emissions);
+}
+
+Result chunk_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.size() != 2) {
+    return named_error(vm, emissions, "chunk", " expects an array and a size", location);
+  }
+  if (!array_argument(args[0])) {
+    return named_error(vm, emissions, "chunk", " expects an array", location);
+  }
+  if (!args[1].is_int() || args[1].integer <= 0) {
+    return named_error(vm, emissions, "chunk", " expects a positive integer size", location);
+  }
+  const std::size_t chunk_size = static_cast<std::size_t>(args[1].integer);
+  const Array* array = args[0].array;
+  const std::size_t length = array->length;
+  const std::size_t count = length / chunk_size + (length % chunk_size != 0 ? 1 : 0);
+  if (!array_size_valid(count)) {
+    return emit_error(vm, emissions, "array size overflow", location);
+  }
+  std::vector<Value> chunks;
+  GCRoot chunks_root(vm.heap, &chunks);
+  chunks.reserve(count);
+  std::size_t start = 0;
+  while (start < length) {
+    const std::size_t remaining = length - start;
+    const std::size_t take = remaining < chunk_size ? remaining : chunk_size;
+    const Value* base = array->elements().data() + start;
+    bool fits = false;
+    Array* chunk = make_array_copy(vm, std::span<const Value>(base, take), fits);
+    if (!fits) {
+      return emit_error(vm, emissions, "array size overflow", location);
+    }
+    chunks.push_back(Value::from_array(chunk, location));
+    start += take;
+  }
+  return emit_new_array(vm, chunks, location, emissions);
+}
+
+void flatten_value(const Value& value, std::int64_t depth, std::vector<Array*>& active,
+                   std::vector<Value>& out) {
+  if (depth <= 0 || !array_argument(value)) {
+    out.push_back(value);
+    return;
+  }
+  Array* array = value.array;
+  if (std::find(active.begin(), active.end(), array) != active.end()) {
+    out.push_back(value);
+    return;
+  }
+  active.push_back(array);
+  for (const Value& element : array->elements()) {
+    flatten_value(element, depth - 1, active, out);
+  }
+  active.pop_back();
+}
+
+Result flatten_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                        SourceLocation location) {
+  if (args.empty() || args.size() > 2) {
+    return named_error(vm, emissions, "flatten", " expects an array and an optional depth",
+                       location);
+  }
+  if (!array_argument(args[0])) {
+    return named_error(vm, emissions, "flatten", " expects an array", location);
+  }
+  std::int64_t depth = 1;
+  if (args.size() == 2) {
+    if (!args[1].is_int()) {
+      return named_error(vm, emissions, "flatten", " expects an integer depth", location);
+    }
+    depth = args[1].integer;
+    if (depth < 0) {
+      return named_error(vm, emissions, "flatten", " expects a non-negative depth", location);
+    }
+  }
+  std::vector<Value> values;
+  GCRoot values_root(vm.heap, &values);
+  std::vector<Array*> active;
+  const Array* array = args[0].array;
+  for (const Value& element : array->elements()) {
+    flatten_value(element, depth, active, values);
+  }
+  return emit_new_array(vm, values, location, emissions);
+}
+
+Result zip_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                    SourceLocation location) {
+  for (const Value& arg : args) {
+    if (!array_argument(arg)) {
+      return named_error(vm, emissions, "zip", " expects arrays", location);
+    }
+  }
+  if (args.empty()) {
+    return emit_empty_array(vm, location, emissions);
+  }
+  if (args.size() == 1) {
+    std::vector<Value> values;
+    GCRoot values_root(vm.heap, &values);
+    snapshot_array(args[0], values);
+    return emit_new_array(vm, values, location, emissions);
+  }
+  std::size_t shortest = args[0].array->length;
+  for (const Value& arg : args) {
+    shortest = std::min(shortest, arg.array->length);
+  }
+  if (!array_size_valid(shortest) || !array_size_valid(args.size())) {
+    return emit_error(vm, emissions, "array size overflow", location);
+  }
+  std::vector<Value> rows;
+  GCRoot rows_root(vm.heap, &rows);
+  rows.reserve(shortest);
+  for (std::size_t i = 0; i < shortest; ++i) {
+    Array* row = vm.heap.allocate_array(args.size());
+    GCRoot row_root(vm.heap, &row->header);
+    std::span<Value> slots = row->slots();
+    for (std::size_t j = 0; j < args.size(); ++j) {
+      slots[j] = args[j].array->elements()[i];
+    }
+    row->length = args.size();
+    rows.push_back(Value::from_array(row, location));
+  }
+  return emit_new_array(vm, rows, location, emissions);
+}
+
+Result map_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                    SourceLocation location, bool in_place, SymbolId work_symbol,
+                    std::string_view name) {
+  if (args.size() != 2) {
+    return named_error(vm, emissions, name, " expects an array and a closure", location);
+  }
+  if (!array_argument(args[0])) {
+    return named_error(vm, emissions, name, " expects an array", location);
+  }
+  if (!args[1].is_closure() || args[1].closure == nullptr) {
+    return named_error(vm, emissions, name, " expects a closure", location);
+  }
+  std::vector<Value> input;
+  GCRoot input_root(vm.heap, &input);
+  snapshot_array(args[0], input);
+  std::vector<Value> results;
+  std::vector<Value> diagnostics;
+  GCRoot results_root(vm.heap, &results);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  results.reserve(input.size());
+  Value callback_value = Value::nil(location);
+  Value callback_error = Value::nil(location);
+  GCRoot callback_value_root(vm.heap, &callback_value);
+  GCRoot callback_error_root(vm.heap, &callback_error);
+  for (const Value& element : input) {
+    std::array<Value, 1> call_args{element};
+    const Result status =
+        invoke_array_callback(vm, args[1].closure, call_args, location, work_symbol, callback_value,
+                              callback_error, diagnostics, emissions);
+    if (status.is_interrupt()) {
+      emissions.clear();
+      emissions.push_back(callback_error);
+      return status;
+    }
+    if (status.is_exit()) {
+      emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+      return status;
+    }
+    results.push_back(callback_value);
+  }
+  Result committed = in_place ? commit_in_place(vm, args[0], results, location, emissions)
+                              : emit_new_array(vm, results, location, emissions);
+  if (!committed.is_normal()) {
+    return committed;
+  }
+  emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+  return Result::normal();
+}
+
+Result filter_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                       SourceLocation location, SymbolId work_symbol) {
+  if (args.size() != 2) {
+    return named_error(vm, emissions, "filter", " expects an array and a closure", location);
+  }
+  if (!array_argument(args[0])) {
+    return named_error(vm, emissions, "filter", " expects an array", location);
+  }
+  if (!args[1].is_closure() || args[1].closure == nullptr) {
+    return named_error(vm, emissions, "filter", " expects a closure", location);
+  }
+  std::vector<Value> input;
+  std::vector<Value> results;
+  std::vector<Value> diagnostics;
+  GCRoot input_root(vm.heap, &input);
+  GCRoot results_root(vm.heap, &results);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  snapshot_array(args[0], input);
+  Value callback_value = Value::nil(location);
+  Value callback_error = Value::nil(location);
+  GCRoot callback_value_root(vm.heap, &callback_value);
+  GCRoot callback_error_root(vm.heap, &callback_error);
+  for (const Value& element : input) {
+    std::array<Value, 1> call_args{element};
+    const Result status =
+        invoke_array_callback(vm, args[1].closure, call_args, location, work_symbol, callback_value,
+                              callback_error, diagnostics, emissions);
+    if (status.is_interrupt()) {
+      emissions.clear();
+      emissions.push_back(callback_error);
+      return status;
+    }
+    if (status.is_exit()) {
+      emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+      return status;
+    }
+    if (is_truthy_value(callback_value)) {
+      results.push_back(element);
+    }
+  }
+  const Result emitted = emit_new_array(vm, results, location, emissions);
+  if (!emitted.is_normal()) {
+    return emitted;
+  }
+  emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+  return Result::normal();
+}
+
+Result fold_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                     SourceLocation location, SymbolId work_symbol) {
+  if (args.size() < 2 || args.size() > 3) {
+    return named_error(vm, emissions, "fold", " expects two or three arguments", location);
+  }
+  if (!array_argument(args[0])) {
+    return named_error(vm, emissions, "fold", " expects an array", location);
+  }
+  const bool has_init = args.size() == 3;
+  const Value& function_value = has_init ? args[2] : args[1];
+  if (!function_value.is_closure() || function_value.closure == nullptr) {
+    return named_error(vm, emissions, "fold", " expects a closure", location);
+  }
+  std::vector<Value> input;
+  std::vector<Value> diagnostics;
+  GCRoot input_root(vm.heap, &input);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  snapshot_array(args[0], input);
+  Value callback_value = Value::nil(location);
+  Value callback_error = Value::nil(location);
+  GCRoot callback_value_root(vm.heap, &callback_value);
+  GCRoot callback_error_root(vm.heap, &callback_error);
+  if (!has_init && input.empty()) {
+    emissions.push_back(Value::nil(location));
+    emit_warning(vm, emissions, "fold on empty array", location);
+    return Result::normal();
+  }
+  if (!has_init && input.size() == 1) {
+    emissions.push_back(input.front());
+    return Result::normal();
+  }
+  Value accumulator = has_init ? args[1] : input.front();
+  GCRoot accumulator_root(vm.heap, &accumulator);
+  const std::size_t start = has_init ? 0 : 1;
+  for (std::size_t i = start; i < input.size(); ++i) {
+    std::array<Value, 2> call_args{accumulator, input[i]};
+    const Result status =
+        invoke_array_callback(vm, function_value.closure, call_args, location, work_symbol,
+                              callback_value, callback_error, diagnostics, emissions);
+    if (status.is_interrupt()) {
+      emissions.clear();
+      emissions.push_back(callback_error);
+      return status;
+    }
+    if (status.is_exit()) {
+      emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+      return status;
+    }
+    accumulator = callback_value;
+  }
+  emissions.push_back(accumulator);
+  emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+  return Result::normal();
+}
+
+Result quantification_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                               SourceLocation location, SymbolId work_symbol, bool for_all) {
+  const std::string_view name = for_all ? "forall" : "exists";
+  if (args.size() != 2) {
+    return named_error(vm, emissions, name, " expects an array and a closure", location);
+  }
+  if (!array_argument(args[0])) {
+    return named_error(vm, emissions, name, " expects an array", location);
+  }
+  if (!args[1].is_closure() || args[1].closure == nullptr) {
+    return named_error(vm, emissions, name, " expects a closure", location);
+  }
+  std::vector<Value> input;
+  std::vector<Value> diagnostics;
+  GCRoot input_root(vm.heap, &input);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  snapshot_array(args[0], input);
+  Value callback_value = Value::nil(location);
+  Value callback_error = Value::nil(location);
+  GCRoot callback_value_root(vm.heap, &callback_value);
+  GCRoot callback_error_root(vm.heap, &callback_error);
+  bool result = for_all;
+  for (const Value& element : input) {
+    std::array<Value, 1> call_args{element};
+    const Result status =
+        invoke_array_callback(vm, args[1].closure, call_args, location, work_symbol, callback_value,
+                              callback_error, diagnostics, emissions);
+    if (status.is_interrupt()) {
+      emissions.clear();
+      emissions.push_back(callback_error);
+      return status;
+    }
+    if (status.is_exit()) {
+      emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+      return status;
+    }
+    const bool truth = is_truthy_value(callback_value);
+    if (for_all ? !truth : truth) {
+      result = !for_all;
+      break;
+    }
+  }
+  emissions.push_back(Value::from_bool(result, location));
+  emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+  return Result::normal();
+}
+
+Result find_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                     SourceLocation location, SymbolId work_symbol) {
+  if (args.size() != 2) {
+    return named_error(vm, emissions, "find", " expects an array and a closure", location);
+  }
+  if (!array_argument(args[0])) {
+    return named_error(vm, emissions, "find", " expects an array", location);
+  }
+  if (!args[1].is_closure() || args[1].closure == nullptr) {
+    return named_error(vm, emissions, "find", " expects a closure", location);
+  }
+  std::vector<Value> input;
+  std::vector<Value> diagnostics;
+  GCRoot input_root(vm.heap, &input);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  snapshot_array(args[0], input);
+  Value callback_value = Value::nil(location);
+  Value callback_error = Value::nil(location);
+  GCRoot callback_value_root(vm.heap, &callback_value);
+  GCRoot callback_error_root(vm.heap, &callback_error);
+  for (std::size_t i = 0; i < input.size(); ++i) {
+    std::array<Value, 1> call_args{input[i]};
+    const Result status =
+        invoke_array_callback(vm, args[1].closure, call_args, location, work_symbol, callback_value,
+                              callback_error, diagnostics, emissions);
+    if (status.is_interrupt()) {
+      emissions.clear();
+      emissions.push_back(callback_error);
+      return status;
+    }
+    if (status.is_exit()) {
+      emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+      return status;
+    }
+    if (is_truthy_value(callback_value)) {
+      emissions.push_back(Value::from_int(static_cast<std::int64_t>(i), location));
+      emissions.push_back(Value::from_bool(true, location));
+      emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+      return Result::normal();
+    }
+  }
+  emissions.push_back(Value::nil(location));
+  emissions.push_back(Value::from_bool(false, location));
+  emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+  return Result::normal();
+}
+
+Result sort_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                     SourceLocation location, bool in_place, SymbolId work_symbol,
+                     std::string_view name) {
+  if (args.empty() || args.size() > 2) {
+    return named_error(vm, emissions, name, " expects an array and an optional comparator",
+                       location);
+  }
+  if (!array_argument(args[0])) {
+    return named_error(vm, emissions, name, " expects an array", location);
+  }
+  const bool has_comparator = args.size() == 2;
+  if (has_comparator && (!args[1].is_closure() || args[1].closure == nullptr)) {
+    return named_error(vm, emissions, name, " expects a closure comparator", location);
+  }
+  std::vector<Value> input;
+  std::vector<Value> diagnostics;
+  GCRoot input_root(vm.heap, &input);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  snapshot_array(args[0], input);
+  Value callback_value = Value::nil(location);
+  Value callback_error = Value::nil(location);
+  Value failure_error = Value::nil(location);
+  GCRoot callback_value_root(vm.heap, &callback_value);
+  GCRoot callback_error_root(vm.heap, &callback_error);
+  GCRoot failure_error_root(vm.heap, &failure_error);
+  bool failed = false;
+  Result failure_status = Result::normal();
+  const auto comparator = [&](const Value& left, const Value& right) -> bool {
+    if (failed) {
+      return false;
+    }
+    if (!has_comparator) {
+      const ValueOrder order = compare_values(left, right);
+      if (order == ValueOrder::INCOMPARABLE) {
+        failed = true;
+        failure_status = Result::interrupt();
+        failure_error = make_diagnostic(vm, vm.error_symbol, "incomparable types", location);
+        return false;
+      }
+      return order == ValueOrder::LESS;
+    }
+    std::array<Value, 2> call_args{left, right};
+    const Result status =
+        invoke_array_callback(vm, args[1].closure, call_args, location, work_symbol, callback_value,
+                              callback_error, diagnostics, emissions);
+    if (status.is_interrupt()) {
+      failed = true;
+      failure_status = status;
+      failure_error = callback_error;
+      return false;
+    }
+    if (status.is_exit()) {
+      failed = true;
+      failure_status = status;
+      return false;
+    }
+    if (!callback_value.is_int() && !callback_value.is_float()) {
+      failed = true;
+      failure_status = Result::interrupt();
+      std::string message(name);
+      message.append(" comparator expects a number");
+      failure_error = make_diagnostic(vm, vm.error_symbol, message, location);
+      return false;
+    }
+    if (callback_value.is_float()) {
+      if (std::isnan(callback_value.floating)) {
+        failed = true;
+        failure_status = Result::interrupt();
+        std::string message(name);
+        message.append(" comparator returned NaN");
+        failure_error = make_diagnostic(vm, vm.error_symbol, message, location);
+        return false;
+      }
+      return callback_value.floating < 0.0;
+    }
+    return callback_value.integer < 0;
+  };
+  std::vector<Value> scratch(input.size(), Value::nil(location));
+  GCRoot scratch_root(vm.heap, &scratch);
+  auto sort_range = [&](auto&& self, std::size_t begin, std::size_t end) -> void {
+    if (failed || end - begin <= 1) {
+      return;
+    }
+    const std::size_t middle = begin + (end - begin) / 2;
+    self(self, begin, middle);
+    if (failed) {
+      return;
+    }
+    self(self, middle, end);
+    if (failed) {
+      return;
+    }
+    std::size_t left = begin;
+    std::size_t right = middle;
+    std::size_t out = begin;
+    while (left < middle && right < end) {
+      const bool right_less = comparator(input[right], input[left]);
+      if (failed) {
+        return;
+      }
+      if (right_less) {
+        scratch[out++] = input[right++];
+      } else {
+        scratch[out++] = input[left++];
+      }
+    }
+    while (left < middle) {
+      scratch[out++] = input[left++];
+    }
+    while (right < end) {
+      scratch[out++] = input[right++];
+    }
+    for (std::size_t index = begin; index < end; ++index) {
+      input[index] = scratch[index];
+    }
+  };
+  sort_range(sort_range, 0, input.size());
+  if (failed) {
+    if (failure_status.is_exit()) {
+      emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+      return failure_status;
+    }
+    emissions.clear();
+    emissions.push_back(failure_error);
+    return failure_status;
+  }
+  Result completed = in_place ? commit_in_place(vm, args[0], input, location, emissions)
+                              : emit_new_array(vm, input, location, emissions);
+  if (!completed.is_normal()) {
+    return completed;
+  }
+  emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+  return Result::normal();
+}
+
+Result dedup_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location, bool in_place, SymbolId work_symbol,
+                      std::string_view name) {
+  if (args.empty() || args.size() > 2) {
+    return named_error(vm, emissions, name, " expects an array and an optional comparator",
+                       location);
+  }
+  if (!array_argument(args[0])) {
+    return named_error(vm, emissions, name, " expects an array", location);
+  }
+  const bool has_comparator = args.size() == 2;
+  if (has_comparator && (!args[1].is_closure() || args[1].closure == nullptr)) {
+    return named_error(vm, emissions, name, " expects a closure comparator", location);
+  }
+  std::vector<Value> input;
+  std::vector<Value> results;
+  std::vector<Value> diagnostics;
+  GCRoot input_root(vm.heap, &input);
+  GCRoot results_root(vm.heap, &results);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  snapshot_array(args[0], input);
+  Value callback_value = Value::nil(location);
+  Value callback_error = Value::nil(location);
+  GCRoot callback_value_root(vm.heap, &callback_value);
+  GCRoot callback_error_root(vm.heap, &callback_error);
+  for (const Value& element : input) {
+    bool duplicate = false;
+    for (const Value& kept : results) {
+      if (!has_comparator) {
+        if (values_equal(element, kept)) {
+          duplicate = true;
+          break;
+        }
+        continue;
+      }
+      std::array<Value, 2> call_args{element, kept};
+      const Result status =
+          invoke_array_callback(vm, args[1].closure, call_args, location, work_symbol,
+                                callback_value, callback_error, diagnostics, emissions);
+      if (status.is_interrupt()) {
+        emissions.clear();
+        emissions.push_back(callback_error);
+        return status;
+      }
+      if (status.is_exit()) {
+        emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+        return status;
+      }
+      if (!callback_value.is_int() && !callback_value.is_float()) {
+        return named_error(vm, emissions, name, " comparator expects a number", location);
+      }
+      if (callback_value.is_float() && std::isnan(callback_value.floating)) {
+        return named_error(vm, emissions, name, " comparator returned NaN", location);
+      }
+      const bool equal =
+          callback_value.is_float() ? callback_value.floating == 0.0 : callback_value.integer == 0;
+      if (equal) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) {
+      results.push_back(element);
+    }
+  }
+  Result completed = in_place ? commit_in_place(vm, args[0], results, location, emissions)
+                              : emit_new_array(vm, results, location, emissions);
+  if (!completed.is_normal()) {
+    return completed;
+  }
+  emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+  return Result::normal();
+}
+
 Result forever_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
                         SourceLocation location, SymbolId work_symbol) {
   if (args.size() != 1 || !args[0].is_closure() || args[0].closure == nullptr) {
@@ -1391,6 +2252,118 @@ void register_functions(VM& vm) {
                            make_function(2, 2, compare_function<OrderOperation::GREATER_EQUAL>));
   (void)vm.define_function("push", make_function(2, 2, push_function));
   (void)vm.define_function("pop", make_function(1, 1, pop_function));
+  (void)vm.define_function("slice", make_function(2, 3, slice_function));
+  (void)vm.define_function("concat", make_function(1, VARIADIC, concat_function));
+  (void)vm.define_function("append", make_function(1, VARIADIC, append_function));
+  (void)vm.define_function(
+      "reverse", make_function(1, 1,
+                               [](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                  SourceLocation location) -> Result {
+                                 return reverse_function(vm, args, emissions, location, false);
+                               }));
+  (void)vm.define_function(
+      "reversed", make_function(1, 1,
+                                [](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                   SourceLocation location) -> Result {
+                                  return reverse_function(vm, args, emissions, location, true);
+                                }));
+  (void)vm.define_function("enumerate", make_function(1, 1, enumerate_function));
+  (void)vm.define_function("chunk", make_function(2, 2, chunk_function));
+  (void)vm.define_function("flatten", make_function(1, 2, flatten_function));
+  (void)vm.define_function("zip", make_function(0, VARIADIC, zip_function));
+  const SymbolId each_symbol = vm.intern("each");
+  (void)vm.define_function(
+      "each",
+      make_function(2, 2,
+                    [each_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                  SourceLocation location) -> Result {
+                      return map_function(vm, args, emissions, location, true, each_symbol, "each");
+                    }));
+  const SymbolId map_symbol = vm.intern("map");
+  (void)vm.define_function(
+      "map",
+      make_function(2, 2,
+                    [map_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                 SourceLocation location) -> Result {
+                      return map_function(vm, args, emissions, location, false, map_symbol, "map");
+                    }));
+  const SymbolId filter_symbol = vm.intern("filter");
+  (void)vm.define_function(
+      "filter",
+      make_function(2, 2,
+                    [filter_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                    SourceLocation location) -> Result {
+                      return filter_function(vm, args, emissions, location, filter_symbol);
+                    }));
+  const SymbolId fold_symbol = vm.intern("fold");
+  (void)vm.define_function(
+      "fold",
+      make_function(2, 3,
+                    [fold_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                  SourceLocation location) -> Result {
+                      return fold_function(vm, args, emissions, location, fold_symbol);
+                    }));
+  const SymbolId forall_symbol = vm.intern("forall");
+  (void)vm.define_function(
+      "forall",
+      make_function(2, 2,
+                    [forall_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                    SourceLocation location) -> Result {
+                      return quantification_function(vm, args, emissions, location, forall_symbol,
+                                                     true);
+                    }));
+  const SymbolId exists_symbol = vm.intern("exists");
+  (void)vm.define_function(
+      "exists",
+      make_function(2, 2,
+                    [exists_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                    SourceLocation location) -> Result {
+                      return quantification_function(vm, args, emissions, location, exists_symbol,
+                                                     false);
+                    }));
+  const SymbolId find_symbol = vm.intern("find");
+  (void)vm.define_function(
+      "find",
+      make_function(2, 2,
+                    [find_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                  SourceLocation location) -> Result {
+                      return find_function(vm, args, emissions, location, find_symbol);
+                    }));
+  const SymbolId sort_symbol = vm.intern("sort");
+  (void)vm.define_function(
+      "sort", make_function(
+                  1, 2,
+                  [sort_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                SourceLocation location) -> Result {
+                    return sort_function(vm, args, emissions, location, true, sort_symbol, "sort");
+                  }));
+  const SymbolId sorted_symbol = vm.intern("sorted");
+  (void)vm.define_function(
+      "sorted",
+      make_function(1, 2,
+                    [sorted_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                    SourceLocation location) -> Result {
+                      return sort_function(vm, args, emissions, location, false, sorted_symbol,
+                                           "sorted");
+                    }));
+  const SymbolId dedup_symbol = vm.intern("dedup");
+  (void)vm.define_function(
+      "dedup",
+      make_function(1, 2,
+                    [dedup_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                   SourceLocation location) -> Result {
+                      return dedup_function(vm, args, emissions, location, true, dedup_symbol,
+                                            "dedup");
+                    }));
+  const SymbolId uniques_symbol = vm.intern("uniques");
+  (void)vm.define_function(
+      "uniques",
+      make_function(1, 2,
+                    [uniques_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                     SourceLocation location) -> Result {
+                      return dedup_function(vm, args, emissions, location, false, uniques_symbol,
+                                            "uniques");
+                    }));
   (void)vm.define_function("defun",
                            make_function(
                                5, 5,

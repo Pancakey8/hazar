@@ -1,0 +1,24 @@
+"each"
+\array(1, 2, 3)
+0
+"sort"
+\array(3, 1, 2)
+0
+"dedup"
+\array(1, 2, 1)
+0
+"map"
+\array(1, 2, 1)
+0
+"filter"
+\array(1, 2, 1)
+0
+"fold"
+0
+"forall"
+0
+"exists"
+0
+"find"
+0
+\warn("before exit")

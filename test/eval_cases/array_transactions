@@ -1,0 +1,72 @@
+::
+let a = array(1, 2, 3)
+let failed = quiet(each(a, |x| {
+  when(eq(x, 2)) {
+    throw error("each failure")
+  }
+  add(x, 10)
+}))
+emit "each"
+emit a
+emit failed
+let b = array(3, 1, 2)
+let sort_failed = quiet(sort(b, |x, y| {
+  when(eq(x, 2)) {
+    throw error("sort failure")
+  }
+  sub(x, y)
+}))
+emit "sort"
+emit b
+emit sort_failed
+let sort_bad = array(3, 1, 2)
+let sort_bad_failed = quiet(sort(sort_bad, || { "x" }))
+emit "sort bad"
+emit sort_bad
+emit sort_bad_failed
+let sort_incomparable = array(1, "a")
+let incomparable_failed = quiet(sort(sort_incomparable))
+emit "incomparable"
+emit sort_incomparable
+emit incomparable_failed
+let c = array(1, 2, 1)
+let dedup_failed = quiet(dedup(c, |x, y| {
+  when(eq(x, 2)) {
+    throw error("dedup failure")
+  }
+  sub(x, y)
+}))
+emit "dedup"
+emit c
+emit dedup_failed
+let bad_dedup = array(1, 2, 1)
+let bad_dedup_failed = quiet(dedup(bad_dedup, |x, y| { "x" }))
+emit "bad dedup"
+emit bad_dedup
+emit bad_dedup_failed
+let d = array(1, 2, 3)
+let snapshot = map(d, |x| {
+  append(d, 99)
+  add(x, 10)
+})
+emit "snapshot"
+emit snapshot
+emit d
+let e = array(1, 2)
+let snapshot2 = map(e, |x| {
+  pop(e)
+  add(x, 1)
+})
+emit "snapshot2"
+emit snapshot2
+emit e
+let f = array(1, 2)
+let snapshot_each = each(f, |x| {
+  append(f, 99)
+  add(x, 10)
+})
+emit "snapshot each"
+emit snapshot_each
+emit f
+emit eq(snapshot_each, f)
+::

@@ -1,0 +1,31 @@
+::
+let a = array(1, 2, 3, 4)
+let b = reversed(a)
+emit b
+emit a
+emit eq(a, b)
+append(b, 5)
+emit b
+emit len(a)
+emit at(a, 3)
+emit len(b)
+let alias = reverse(a)
+emit eq(a, alias)
+emit a
+emit eq(a, reversed(a))
+emit reversed(array())
+emit reverse(array(9))
+emit enumerate(array("a", "b", "c"))
+emit enumerate(array())
+let e = enumerate(array(10, 20))
+emit at(at(e, 1), 0)
+emit at(at(e, 1), 1)
+emit eq(e, array(0, 10))
+emit eq(at(e, 0), array(0, 10))
+let source = array(7, 8)
+let listed = enumerate(source)
+append(source, 9)
+emit len(source)
+emit len(listed)
+emit at(at(listed, 1), 1)
+::

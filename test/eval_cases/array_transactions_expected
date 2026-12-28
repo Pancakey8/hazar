@@ -1,0 +1,34 @@
+"each"
+\array(1, 2, 3)
+\nil
+"sort"
+\array(3, 1, 2)
+\nil
+"sort bad"
+\array(3, 1, 2)
+\nil
+"incomparable"
+\array(1, "a")
+\nil
+"dedup"
+\array(1, 2, 1)
+\nil
+"bad dedup"
+\array(1, 2, 1)
+\nil
+"snapshot"
+\array(11, 12, 13)
+\array(1, 2, 3, 99, 99, 99)
+"snapshot2"
+\array(2, 3)
+\array()
+"snapshot each"
+\array(11, 12)
+\array(11, 12)
+\true
+\error("each failure")
+\error("sort failure")
+\error("sort comparator expects a number")
+\error("incomparable types")
+\error("dedup failure")
+\error("dedup comparator expects a number")

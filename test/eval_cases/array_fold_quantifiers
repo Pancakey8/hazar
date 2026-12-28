@@ -1,0 +1,47 @@
+::
+let a = array(1, 2, 3, 4)
+emit fold(a, 0, |acc, x| { add(acc, x) })
+emit fold(a, |acc, x| { add(acc, x) })
+emit fold(array(7), 100, |acc, x| { add(acc, x) })
+emit fold(array(7), |acc, x| { add(acc, x) })
+emit fold(array(), 99, |acc, x| { add(acc, x) })
+emit fold(array(), |acc, x| { add(acc, x) })
+emit fold(array(1, 2), 0, |acc, x| {
+  emit acc
+  emit x
+  add(acc, x)
+})
+let called = 0
+let singleton = fold(array(7), |acc, x| {
+  called = add(called, 1)
+  acc
+})
+emit singleton
+emit called
+emit forall(a, |x| { greater(x, 0) })
+emit forall(a, |x| { greater(x, 2) })
+emit forall(array(), |x| { false })
+emit exists(a, |x| { eq(x, 3) })
+emit exists(a, |x| { eq(x, 9) })
+emit exists(array(), |x| { true })
+emit forall(array(1), |x| {
+  emit false
+  true
+})
+emit exists(array(1), |x| {
+  emit false
+  true
+})
+let calls = 0
+emit forall(array(1, 2, 3, 4), |x| {
+  calls = add(calls, 1)
+  greater(x, 2)
+})
+emit calls
+let exists_calls = 0
+emit exists(array(1, 2, 3, 4), |x| {
+  exists_calls = add(exists_calls, 1)
+  eq(x, 2)
+})
+emit exists_calls
+::

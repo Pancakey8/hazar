@@ -1,0 +1,28 @@
+\array(11, 12)
+\array(1, 2)
+3
+\array(1, 2)
+\array(1, 2)
+\true
+\false
+1
+\true
+\array(1, 2)
+1
+\warn("map")
+\warn("map")
+\warn("filter")
+\warn("filter")
+\warn("fold")
+\warn("fold")
+\warn("sort")
+\warn("uniques")
+\warn("forall")
+\warn("forall")
+\warn("exists")
+\warn("exists")
+\warn("find")
+\warn("find")
+\warn("not enough arguments")
+\warn("not enough arguments")
+\warn("not enough arguments")

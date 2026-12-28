@@ -1,0 +1,36 @@
+::
+let a = array(1, 2, 1, 3, 2, 1)
+emit uniques(a)
+emit a
+let b = array(1, 2, 1, 3, 2, 1)
+let same = dedup(b)
+emit eq(b, same)
+emit b
+let copy = uniques(a)
+append(copy, 99)
+emit a
+emit copy
+emit uniques(array(1, 1.0, 2))
+emit uniques(array("a", "b", "a"))
+emit uniques(array())
+let c = array(1, 2, 3, 4, 5)
+emit dedup(c, |x, y| { sub(mod(x, 2), mod(y, 2)) })
+emit c
+emit uniques(array(1, 2, 1), |x, y| {
+  emit 99
+  sub(x, y)
+})
+emit uniques(array(1.0, 2.0, 1.0), |x, y| { sub(x, y) })
+let d = array(1, 2, 1)
+emit eq(d, dedup(d))
+emit d
+let stable = array(array(1, "a"), array(2, "b"), array(1, "c"))
+let unique = uniques(stable, |x, y| { sub(at(x, 0), at(y, 0)) })
+emit len(unique)
+emit at(at(unique, 0), 1)
+emit at(at(unique, 1), 1)
+let shared = array(1)
+let arrs = array(shared, shared, array(1))
+emit len(uniques(arrs))
+emit eq(at(uniques(arrs), 0), shared)
+::

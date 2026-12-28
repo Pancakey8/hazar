@@ -1,0 +1,9 @@
+\map(array(1, 2), |x| {
+  when(eq(x, 1)) {
+    throw warn("first")
+  }
+  when(eq(x, 2)) {
+    throw warn("second")
+  }
+  add(x, 10)
+})

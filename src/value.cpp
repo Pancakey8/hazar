@@ -3,6 +3,7 @@
 #include <cassert>
 #include <charconv>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <system_error>
@@ -570,9 +571,18 @@ void Heap::array_reserve(Array& array, std::size_t minimum_capacity) {
   if (array.capacity >= minimum_capacity) {
     return;
   }
+  const std::size_t max_capacity =
+      (std::numeric_limits<std::size_t>::max() - sizeof(Buffer)) / sizeof(Value);
   std::size_t capacity = array.capacity == 0 ? 4 : array.capacity;
   while (capacity < minimum_capacity) {
+    if (capacity > max_capacity / 2) {
+      capacity = minimum_capacity;
+      break;
+    }
     capacity *= 2;
+  }
+  if (capacity > max_capacity) {
+    capacity = max_capacity;
   }
   GCRoot root(*this, &array.header);
   Buffer* values = allocate_buffer(sizeof(Value) * capacity);

@@ -1,0 +1,17 @@
+\array(1, 2, 3, 4)
+\false
+\false
+\false
+\array(1, 2)
+\array(1, 2, 3, 4)
+\array(1, 2, 3, 4, 5)
+4
+2
+2
+\true
+\array(1, 2, 5, 6)
+\true
+\array(1, 2, 5, 6)
+5
+6
+\array("x", 1, \array(2))
