@@ -1,0 +1,1 @@
+\array(\mod(7, 3), \mod(7, 3), \mult(\mod(2, 3), 4), \mod(\div(8, 4), 3), \sub(10, \mod(7, 4)), \mod(\sym(a), \sym(b)))

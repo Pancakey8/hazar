@@ -2710,7 +2710,8 @@ bool Parser::parse_expression_impl(VM& vm, std::uint32_t& node, Value* out,
           match_symbol("+", 5, "add", NodeKind::ADDITIVE_EXPRESSION) ||
           match_symbol("-", 5, "sub", NodeKind::ADDITIVE_EXPRESSION) ||
           match_symbol("*", 6, "mult", NodeKind::MULTIPLICATIVE_EXPRESSION) ||
-          match_symbol("/", 6, "div", NodeKind::MULTIPLICATIVE_EXPRESSION)) {
+          match_symbol("/", 6, "div", NodeKind::MULTIPLICATIVE_EXPRESSION) ||
+          match_symbol("%", 6, "mod", NodeKind::MULTIPLICATIVE_EXPRESSION)) {
         found = true;
       } else {
         restore_state(symbol_start);
@@ -5134,6 +5135,8 @@ struct Lowerer {
       ctor_name = "mult";
     else if (op == "/")
       ctor_name = "div";
+    else if (op == "%")
+      ctor_name = "mod";
     else if (op == "==")
       ctor_name = "eq";
     else if (op == "!=")

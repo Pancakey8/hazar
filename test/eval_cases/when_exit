@@ -1,0 +1,10 @@
+::
+let reached = 0
+outer: {
+  when(true) {
+    exit outer
+  }
+  reached = 1
+}
+reached
+::

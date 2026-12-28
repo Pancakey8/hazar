@@ -1,0 +1,14 @@
+::
+let closure = |x| { x }
+let cases = array(false, nil, true, 0, 0.0, "", array(), array(1), any(), heading1("h"), closure)
+let truth = array()
+let falses = array()
+let i = 0
+while(less(i, len(cases))) {
+  let value = at(cases, i)
+  push(truth, truthy(value))
+  push(falses, falsy(value))
+  i = add(i, 1)
+}
+array(truth, falses, truthy(0), falsy(0), truthy(false), falsy(false), truthy(nil), falsy(nil))
+::

@@ -1,0 +1,7 @@
+::
+let i = 0
+while(quiet(div(1, 0))) {
+  i = 1
+}
+i
+::

@@ -1,0 +1,20 @@
+DOCUMENT 0..30
+  STATEMENT_BLOCK 0..30
+    STATEMENT_MARKER 0..3 text="::\n"
+    EXPRESSION_STATEMENT 3..12
+      MULTIPLICATIVE_EXPRESSION 3..12 name="*" text="*"
+        MULTIPLICATIVE_EXPRESSION 3..8 name="%" text="%"
+          INT_LITERAL 3..4 text="7"
+          INT_LITERAL 7..8 text="3"
+        INT_LITERAL 11..12 text="2"
+    EXPRESSION_STATEMENT 13..22
+      MULTIPLICATIVE_EXPRESSION 13..22 name="%" text="%"
+        MULTIPLICATIVE_EXPRESSION 13..18 name="/" text="/"
+          INT_LITERAL 13..14 text="8"
+          INT_LITERAL 17..18 text="4"
+        INT_LITERAL 21..22 text="3"
+    EXPRESSION_STATEMENT 23..26
+      MULTIPLICATIVE_EXPRESSION 23..26 name="%" text="%"
+        INT_LITERAL 23..24 text="7"
+        INT_LITERAL 25..26 text="3"
+    STATEMENT_MARKER 27..30 text="::\n"

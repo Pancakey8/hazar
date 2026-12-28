@@ -1,0 +1,27 @@
+\error("mod expects numbers")
+" "
+\error("abs expects a number")
+" "
+\error("min expects numbers")
+" "
+\error("max expects numbers")
+" "
+\error("clamp expects lo <= hi")
+" "
+\error("clamp expects numbers")
+" "
+\error("round expects a number")
+" "
+\error("round expects an integer precision")
+" "
+\error("pow expects numbers")
+" "
+\error("sqrt expects a number")
+" "
+\error("cbrt expects a number")
+" "
+\error("atan2 expects numbers")
+" "
+\error("sum expects numbers")
+" "
+\error("prod expects numbers")

@@ -1,0 +1,8 @@
+\array(0, 0.0, 9223372036854775807, 9223372036854775807, 9223372036854775807, 9223372036854775807, inf)
+\warn("division by zero")
+\warn("division by zero")
+\warn("arithmetic overflow")
+\warn("arithmetic overflow")
+\warn("arithmetic overflow")
+\warn("arithmetic overflow")
+\warn("arithmetic overflow")

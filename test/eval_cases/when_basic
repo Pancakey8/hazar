@@ -1,0 +1,16 @@
+::
+let calls = 0
+let closure = || {
+  calls = add(calls, 1)
+  42
+}
+let a = when(true) { 1 }
+let b = when(0) { 2 }
+let c = when(false) { 3 }
+let d = when(nil) { 4 }
+let e, e2 = when(true) { emit 5 emit 6 }
+let f, f2 = when(1) { warn("w") 7 8 }
+let g = when(false, closure)
+let h = when(true, closure)
+array(a, b, c, d, e, e2, f, f2, g, h, calls)
+::

@@ -5,6 +5,7 @@
 #include <hazar/vm.hpp>
 #include <hazar/vm/eval.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -65,6 +66,34 @@ bool all_numbers(std::span<Value> args) {
   return true;
 }
 
+double number_as_double(const Value& value) {
+  return value.is_float() ? value.floating : static_cast<double>(value.integer);
+}
+
+bool any_float(std::span<Value> args) {
+  for (const Value& arg : args) {
+    if (arg.is_float()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void warn_nonfinite(VM& vm, std::vector<Value>& emissions, double result, SourceLocation location) {
+  if (std::isnan(result)) {
+    emit_warning(vm, emissions, "math domain error", location);
+  } else if (std::isinf(result)) {
+    emit_warning(vm, emissions, "arithmetic overflow", location);
+  }
+}
+
+bool is_truthy_value(const Value& value) {
+  if (value.is_nil()) {
+    return false;
+  }
+  return !value.is_bool() || value.boolean;
+}
+
 std::int64_t saturating_add(std::int64_t a, std::int64_t b, bool& overflow) {
   std::int64_t result = 0;
   if (__builtin_add_overflow(a, b, &result)) {
@@ -94,6 +123,449 @@ std::int64_t saturating_mul(std::int64_t a, std::int64_t b, bool& overflow) {
                     : std::numeric_limits<std::int64_t>::max();
   }
   return result;
+}
+
+Result mod_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                    SourceLocation location) {
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "mod expects two arguments", location);
+  }
+  if (!all_numbers(args)) {
+    return emit_error(vm, emissions, "mod expects numbers", location);
+  }
+  if (any_float(args)) {
+    const double divisor = number_as_double(args[1]);
+    if (divisor == 0.0) {
+      emissions.push_back(Value::from_float(0.0, location));
+      emit_warning(vm, emissions, "division by zero", location);
+      return Result::normal();
+    }
+    const double dividend = number_as_double(args[0]);
+    double result = std::fmod(dividend, divisor);
+    if (result != 0.0 && ((result < 0.0) != (divisor < 0.0))) {
+      result += divisor;
+    }
+    emissions.push_back(Value::from_float(result, location));
+    warn_nonfinite(vm, emissions, result, location);
+    return Result::normal();
+  }
+  const std::int64_t divisor = args[1].integer;
+  if (divisor == 0) {
+    emissions.push_back(Value::from_int(0, location));
+    emit_warning(vm, emissions, "division by zero", location);
+    return Result::normal();
+  }
+  const std::int64_t dividend = args[0].integer;
+  if (divisor == -1) {
+    emissions.push_back(Value::from_int(0, location));
+    return Result::normal();
+  }
+  std::int64_t result = dividend % divisor;
+  if (result != 0 && ((result < 0) != (divisor < 0))) {
+    result += divisor;
+  }
+  emissions.push_back(Value::from_int(result, location));
+  return Result::normal();
+}
+
+Result abs_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                    SourceLocation location) {
+  if (args.size() != 1) {
+    return emit_error(vm, emissions, "abs expects one argument", location);
+  }
+  if (!all_numbers(args)) {
+    return emit_error(vm, emissions, "abs expects a number", location);
+  }
+  if (args[0].is_float()) {
+    emissions.push_back(Value::from_float(std::fabs(args[0].floating), location));
+    return Result::normal();
+  }
+  if (args[0].integer == std::numeric_limits<std::int64_t>::min()) {
+    emissions.push_back(Value::from_int(std::numeric_limits<std::int64_t>::max(), location));
+    emit_warning(vm, emissions, "arithmetic overflow", location);
+    return Result::normal();
+  }
+  const std::int64_t result = args[0].integer < 0 ? -args[0].integer : args[0].integer;
+  emissions.push_back(Value::from_int(result, location));
+  return Result::normal();
+}
+
+template <bool IsMin>
+Result min_max_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                        SourceLocation location) {
+  const std::string_view name = IsMin ? "min" : "max";
+  if (args.empty()) {
+    std::string message(name);
+    message.append(" expects at least one argument");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (!all_numbers(args)) {
+    std::string message(name);
+    message.append(" expects numbers");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (any_float(args)) {
+    double result = number_as_double(args[0]);
+    for (std::size_t i = 1; i < args.size(); ++i) {
+      const double operand = number_as_double(args[i]);
+      result = IsMin ? std::fmin(result, operand) : std::fmax(result, operand);
+    }
+    emissions.push_back(Value::from_float(result, location));
+    if (std::isnan(result)) {
+      emit_warning(vm, emissions, "math domain error", location);
+    }
+    return Result::normal();
+  }
+  std::int64_t result = args[0].integer;
+  for (std::size_t i = 1; i < args.size(); ++i) {
+    const std::int64_t operand = args[i].integer;
+    if (IsMin ? operand < result : operand > result) {
+      result = operand;
+    }
+  }
+  emissions.push_back(Value::from_int(result, location));
+  return Result::normal();
+}
+
+Result clamp_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.size() != 3) {
+    return emit_error(vm, emissions, "clamp expects three arguments", location);
+  }
+  if (!all_numbers(args)) {
+    return emit_error(vm, emissions, "clamp expects numbers", location);
+  }
+  if (any_float(args)) {
+    const double value = number_as_double(args[0]);
+    const double low = number_as_double(args[1]);
+    const double high = number_as_double(args[2]);
+    if (low > high) {
+      return emit_error(vm, emissions, "clamp expects lo <= hi", location);
+    }
+    double result = value;
+    if (result < low) {
+      result = low;
+    }
+    if (result > high) {
+      result = high;
+    }
+    emissions.push_back(Value::from_float(result, location));
+    if (std::isnan(result)) {
+      emit_warning(vm, emissions, "math domain error", location);
+    }
+    return Result::normal();
+  }
+  if (args[1].integer > args[2].integer) {
+    return emit_error(vm, emissions, "clamp expects lo <= hi", location);
+  }
+  std::int64_t result = args[0].integer;
+  if (result < args[1].integer) {
+    result = args[1].integer;
+  }
+  if (result > args[2].integer) {
+    result = args[2].integer;
+  }
+  emissions.push_back(Value::from_int(result, location));
+  return Result::normal();
+}
+
+enum class RoundDirection {
+  FLOOR,
+  CEIL,
+  TRUNC,
+};
+
+template <RoundDirection Direction>
+Result round_direction_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                SourceLocation location) {
+  const std::string_view name = Direction == RoundDirection::FLOOR  ? "floor"
+                                : Direction == RoundDirection::CEIL ? "ceil"
+                                                                    : "trunc";
+  if (args.size() != 1) {
+    std::string message(name);
+    message.append(" expects one argument");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (!all_numbers(args)) {
+    std::string message(name);
+    message.append(" expects a number");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (args[0].is_int()) {
+    emissions.push_back(args[0]);
+    return Result::normal();
+  }
+  double result = args[0].floating;
+  if constexpr (Direction == RoundDirection::FLOOR) {
+    result = std::floor(result);
+  } else if constexpr (Direction == RoundDirection::CEIL) {
+    result = std::ceil(result);
+  } else {
+    result = std::trunc(result);
+  }
+  emissions.push_back(Value::from_float(result, location));
+  return Result::normal();
+}
+
+bool round_integer_places(std::int64_t value, std::int64_t places, std::int64_t& result,
+                          bool& overflow) {
+  overflow = false;
+  if (places >= 0) {
+    result = value;
+    return true;
+  }
+  if (places < -19) {
+    result = 0;
+    return true;
+  }
+  const int count = static_cast<int>(-places);
+  std::uint64_t factor = 1;
+  for (int i = 0; i < count; ++i) {
+    factor *= 10;
+  }
+  const bool negative = value < 0;
+  const std::uint64_t magnitude =
+      negative ? static_cast<std::uint64_t>(-(value + 1)) + 1 : static_cast<std::uint64_t>(value);
+  std::uint64_t quotient = magnitude / factor;
+  const std::uint64_t remainder = magnitude % factor;
+  if (remainder >= factor - remainder) {
+    ++quotient;
+  }
+  if (quotient > std::numeric_limits<std::uint64_t>::max() / factor) {
+    overflow = true;
+    result = negative ? std::numeric_limits<std::int64_t>::min()
+                      : std::numeric_limits<std::int64_t>::max();
+    return true;
+  }
+  const std::uint64_t rounded = quotient * factor;
+  const std::uint64_t negative_limit =
+      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) + 1;
+  if ((!negative &&
+       rounded > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) ||
+      (negative && rounded > negative_limit)) {
+    overflow = true;
+    result = negative ? std::numeric_limits<std::int64_t>::min()
+                      : std::numeric_limits<std::int64_t>::max();
+    return true;
+  }
+  if (negative) {
+    result = rounded == negative_limit ? std::numeric_limits<std::int64_t>::min()
+                                       : -static_cast<std::int64_t>(rounded);
+  } else {
+    result = static_cast<std::int64_t>(rounded);
+  }
+  return true;
+}
+
+Result round_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.empty() || args.size() > 2) {
+    return emit_error(vm, emissions, "round expects one or two arguments", location);
+  }
+  if (!args[0].is_int() && !args[0].is_float()) {
+    return emit_error(vm, emissions, "round expects a number", location);
+  }
+  std::int64_t places = 0;
+  if (args.size() == 2) {
+    if (!args[1].is_int()) {
+      return emit_error(vm, emissions, "round expects an integer precision", location);
+    }
+    places = args[1].integer;
+  }
+  if (args[0].is_int()) {
+    std::int64_t result = args[0].integer;
+    bool overflow = false;
+    (void)round_integer_places(args[0].integer, places, result, overflow);
+    emissions.push_back(Value::from_int(result, location));
+    if (overflow) {
+      emit_warning(vm, emissions, "arithmetic overflow", location);
+    }
+    return Result::normal();
+  }
+  const double value = args[0].floating;
+  double result = value;
+  if (std::isfinite(value) && value != 0.0) {
+    if (places > 308) {
+      result = value;
+    } else if (places < -308) {
+      result = 0.0;
+    } else if (places >= 0) {
+      const double factor = std::pow(10.0, static_cast<double>(places));
+      const double scaled = value * factor;
+      if (std::isfinite(scaled)) {
+        result = std::round(scaled) / factor;
+      }
+    } else {
+      const double factor = std::pow(10.0, static_cast<double>(-places));
+      result = std::round(value / factor) * factor;
+    }
+  }
+  emissions.push_back(Value::from_float(result, location));
+  if (std::isinf(result) && std::isfinite(value)) {
+    emit_warning(vm, emissions, "arithmetic overflow", location);
+  }
+  return Result::normal();
+}
+
+bool integer_power(std::int64_t base, std::uint64_t exponent, std::int64_t& result,
+                   bool& overflow) {
+  overflow = false;
+  std::int64_t accumulator = 1;
+  while (exponent > 0) {
+    if ((exponent & 1u) != 0) {
+      accumulator = saturating_mul(accumulator, base, overflow);
+    }
+    exponent >>= 1u;
+    if (exponent > 0) {
+      base = saturating_mul(base, base, overflow);
+    }
+  }
+  result = accumulator;
+  return true;
+}
+
+Result pow_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                    SourceLocation location) {
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "pow expects two arguments", location);
+  }
+  if (!all_numbers(args)) {
+    return emit_error(vm, emissions, "pow expects numbers", location);
+  }
+  if (args[0].is_int() && args[1].is_int() && args[1].integer >= 0) {
+    std::int64_t result = 1;
+    bool overflow = false;
+    (void)integer_power(args[0].integer, static_cast<std::uint64_t>(args[1].integer), result,
+                        overflow);
+    emissions.push_back(Value::from_int(result, location));
+    if (overflow) {
+      emit_warning(vm, emissions, "arithmetic overflow", location);
+    }
+    return Result::normal();
+  }
+  const double base = number_as_double(args[0]);
+  const double exponent = number_as_double(args[1]);
+  const double result = std::pow(base, exponent);
+  emissions.push_back(Value::from_float(result, location));
+  warn_nonfinite(vm, emissions, result, location);
+  return Result::normal();
+}
+
+using FloatUnary = double (*)(double);
+
+Function make_float_unary_function(std::string_view name, FloatUnary function) {
+  return make_function(1, 1,
+                       [name, function](VM& vm, std::span<Value> args,
+                                        std::vector<Value>& emissions,
+                                        SourceLocation location) -> Result {
+                         if (args.size() != 1) {
+                           std::string message(name);
+                           message.append(" expects one argument");
+                           return emit_error(vm, emissions, message, location);
+                         }
+                         if (!args[0].is_int() && !args[0].is_float()) {
+                           std::string message(name);
+                           message.append(" expects a number");
+                           return emit_error(vm, emissions, message, location);
+                         }
+                         const double input = number_as_double(args[0]);
+                         const double result = function(input);
+                         emissions.push_back(Value::from_float(result, location));
+                         if (std::isnan(result)) {
+                           emit_warning(vm, emissions, "math domain error", location);
+                         } else if (std::isinf(result) && std::isfinite(input)) {
+                           emit_warning(vm, emissions, "arithmetic overflow", location);
+                         }
+                         return Result::normal();
+                       });
+}
+
+Result atan2_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "atan2 expects two arguments", location);
+  }
+  if (!all_numbers(args)) {
+    return emit_error(vm, emissions, "atan2 expects numbers", location);
+  }
+  const double y = number_as_double(args[0]);
+  const double x = number_as_double(args[1]);
+  const double result = std::atan2(y, x);
+  emissions.push_back(Value::from_float(result, location));
+  warn_nonfinite(vm, emissions, result, location);
+  return Result::normal();
+}
+
+template <bool IsSum>
+Result sum_prod_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                         SourceLocation location) {
+  const std::string_view name = IsSum ? "sum" : "prod";
+  if (!all_numbers(args)) {
+    std::string message(name);
+    message.append(" expects numbers");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (any_float(args)) {
+    double accumulator = IsSum ? 0.0 : 1.0;
+    for (const Value& arg : args) {
+      const double operand = number_as_double(arg);
+      if constexpr (IsSum) {
+        accumulator += operand;
+      } else {
+        accumulator *= operand;
+      }
+    }
+    emissions.push_back(Value::from_float(accumulator, location));
+    warn_nonfinite(vm, emissions, accumulator, location);
+    return Result::normal();
+  }
+  std::int64_t accumulator = IsSum ? 0 : 1;
+  bool overflow = false;
+  for (const Value& arg : args) {
+    if constexpr (IsSum) {
+      accumulator = saturating_add(accumulator, arg.integer, overflow);
+    } else {
+      accumulator = saturating_mul(accumulator, arg.integer, overflow);
+    }
+  }
+  emissions.push_back(Value::from_int(accumulator, location));
+  if (overflow) {
+    emit_warning(vm, emissions, "arithmetic overflow", location);
+  }
+  return Result::normal();
+}
+
+Result truthy_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                       SourceLocation location) {
+  if (args.size() != 1) {
+    return emit_error(vm, emissions, "truthy expects one argument", location);
+  }
+  emissions.push_back(Value::from_bool(is_truthy_value(args[0]), location));
+  return Result::normal();
+}
+
+Result falsy_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.size() != 1) {
+    return emit_error(vm, emissions, "falsy expects one argument", location);
+  }
+  emissions.push_back(Value::from_bool(!is_truthy_value(args[0]), location));
+  return Result::normal();
+}
+
+Result when_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                     SourceLocation location, SymbolId work_symbol) {
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "when expects an expression and a closure", location);
+  }
+  if (!args[1].is_closure() || args[1].closure == nullptr) {
+    return emit_error(vm, emissions, "when expects a closure", location);
+  }
+  if (!is_truthy_value(args[0])) {
+    return Result::normal();
+  }
+  return eval::invoke_closure_with_args(vm, args[1].closure, std::span<Value>(), emissions,
+                                        location, work_symbol);
 }
 
 Result eq_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
@@ -501,6 +973,7 @@ Result while_function(VM& vm, std::span<Value> args, std::vector<Value>& emissio
   const SymbolId break_symbol = vm.intern("break");
   const SymbolId call_symbol = vm.intern("call");
   const SymbolId loop_symbol = vm.intern("loop");
+  const SymbolId truthy_symbol = vm.intern("truthy");
   std::vector<Value> built;
   GCRoot built_root(vm.heap, &built);
   {
@@ -523,9 +996,11 @@ Result while_function(VM& vm, std::span<Value> args, std::vector<Value>& emissio
     built.push_back(vm.make_object(*vm.block_symbol, fields, location));
   }
   const Value call_block = built.back();
-  const std::array<Value, 7> match_fields{
-      args[0],   Value::from_bool(false), exit_block, Value::nil(), exit_block, any_pattern,
-      call_block};
+  const std::array<Value, 1> condition_fields{args[0]};
+  const Value truthy_condition = vm.make_object(truthy_symbol, condition_fields, location);
+  GCRoot truthy_root(vm.heap, truthy_condition);
+  const std::array<Value, 5> match_fields{truthy_condition, Value::from_bool(false), exit_block,
+                                          any_pattern, call_block};
   built.push_back(vm.make_object(*vm.match_symbol, match_fields, location));
   {
     const std::array<Value, 1> fields{built.back()};
@@ -842,6 +1317,42 @@ void register_functions(VM& vm) {
   (void)vm.define_function("sub", make_arithmetic_function<fixed_string("sub")>());
   (void)vm.define_function("mult", make_arithmetic_function<fixed_string("mult")>());
   (void)vm.define_function("div", make_arithmetic_function<fixed_string("div")>());
+  (void)vm.define_function("mod", make_function(2, 2, mod_function));
+  (void)vm.define_function("abs", make_function(1, 1, abs_function));
+  (void)vm.define_function("min", make_function(1, VARIADIC, min_max_function<true>));
+  (void)vm.define_function("max", make_function(1, VARIADIC, min_max_function<false>));
+  (void)vm.define_function("clamp", make_function(3, 3, clamp_function));
+  (void)vm.define_function("floor",
+                           make_function(1, 1, round_direction_function<RoundDirection::FLOOR>));
+  (void)vm.define_function("ceil",
+                           make_function(1, 1, round_direction_function<RoundDirection::CEIL>));
+  (void)vm.define_function("trunc",
+                           make_function(1, 1, round_direction_function<RoundDirection::TRUNC>));
+  (void)vm.define_function("round", make_function(1, 2, round_function));
+  (void)vm.define_function("pow", make_function(2, 2, pow_function));
+  (void)vm.define_function("sqrt", make_float_unary_function("sqrt", std::sqrt));
+  (void)vm.define_function("cbrt", make_float_unary_function("cbrt", std::cbrt));
+  (void)vm.define_function("exp", make_float_unary_function("exp", std::exp));
+  (void)vm.define_function("log", make_float_unary_function("log", std::log));
+  (void)vm.define_function("log10", make_float_unary_function("log10", std::log10));
+  (void)vm.define_function("log2", make_float_unary_function("log2", std::log2));
+  (void)vm.define_function("sin", make_float_unary_function("sin", std::sin));
+  (void)vm.define_function("cos", make_float_unary_function("cos", std::cos));
+  (void)vm.define_function("tan", make_float_unary_function("tan", std::tan));
+  (void)vm.define_function("atan", make_float_unary_function("atan", std::atan));
+  (void)vm.define_function("atan2", make_function(2, 2, atan2_function));
+  (void)vm.define_function("sum", make_function(0, VARIADIC, sum_prod_function<true>));
+  (void)vm.define_function("prod", make_function(0, VARIADIC, sum_prod_function<false>));
+  const SymbolId when_symbol = vm.intern("when");
+  (void)vm.define_function(
+      "when",
+      make_function(2, 2,
+                    [when_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                  SourceLocation location) -> Result {
+                      return when_function(vm, args, emissions, location, when_symbol);
+                    }));
+  (void)vm.define_function("truthy", make_function(1, 1, truthy_function));
+  (void)vm.define_function("falsy", make_function(1, 1, falsy_function));
   (void)vm.define_function("id", make_function(1, 1, id_function));
   (void)vm.define_function("len", make_function(1, 1, len_function));
   const SymbolId call_symbol = vm.intern("call");

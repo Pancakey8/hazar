@@ -1,0 +1,26 @@
+::
+let runs = 0
+let flag = 0
+while(flag) {
+  runs = add(runs, 1)
+  when(eq(runs, 3)) {
+    flag = false
+  }
+}
+let nil_runs = 0
+let stop = array(1, 2)
+while(stop) {
+  nil_runs = add(nil_runs, 1)
+  stop = false
+}
+let count = 0
+fun next() {
+  count = add(count, 1)
+  less(count, 3)
+}
+let calls = 0
+while(next()) {
+  calls = add(calls, 1)
+}
+array(runs, nil_runs, calls, count)
+::

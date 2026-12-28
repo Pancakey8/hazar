@@ -113,6 +113,7 @@ const SINGLE_OPERATORS = new Set([
   "-",
   "*",
   "/",
+  "%",
   "<",
   ">",
   "=",
