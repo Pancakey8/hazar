@@ -1,0 +1,32 @@
+::
+emit contains(array(1, 2, 3), 2)
+emit contains(array(1, 2, 3), 4)
+emit contains(array("a", "b"), "b")
+let inner = array(1)
+emit contains(array(inner), inner)
+emit contains("héllo", 'é')
+emit contains("héllo", 'z')
+emit search(array(1, 2, 3, 2), array(2, 3))
+emit search(array(1, 2, 3, 2), array(3, 1))
+emit search(array(1, 2), array())
+emit search(array(1, 2), array(1, 2, 3))
+emit search("héllo world", "llo")
+emit search("héllo", "é")
+emit search("héllo", "zz")
+emit search("héllo", "")
+emit search("héllo", "llo ")
+let a, ok = search("héllo", "ll")
+emit a
+emit ok
+let b, ok2 = search("héllo", "zz")
+emit b
+emit ok2
+::
+\contains(1, 1)
+\contains("abc", "a")
+\contains("abc", 1)
+\search(1, 1)
+\search(array(1), 1)
+\search("abc", 'a')
+\search("abc", 1)
+\contains()

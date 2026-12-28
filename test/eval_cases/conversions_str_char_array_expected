@@ -28,11 +28,14 @@
 0
 \array()
 \array('a', 'é')
+\array("")
+\array("aé")
 \array(1)
 \array(\nil)
 \array(\bold(1))
 \array("a", "b")
 \true
+\false
 \closure(0)
 \bold(1)
 \sym(foo)

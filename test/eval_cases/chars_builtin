@@ -1,0 +1,12 @@
+::
+emit chars("")
+emit chars("aé")
+let a = array(1, 2)
+emit eq(chars(a), a)
+emit array("x")
+emit array(a)
+emit eq(at(array(a), 0), a)
+::
+\chars(1)
+\chars('a')
+\chars()

@@ -966,13 +966,16 @@ bool decode_valid_codepoints(std::string_view text, std::vector<char32_t>& out);
 Result emit_new_array(VM& vm, std::span<const Value> values, SourceLocation location,
                       std::vector<Value>& emissions);
 
-Result array_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+Result chars_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
                       SourceLocation location) {
-  if (args.size() == 1 && string_argument(args[0])) {
+  if (args.size() != 1) {
+    return emit_error(vm, emissions, "chars expects one argument", location);
+  }
+  if (string_argument(args[0])) {
     GCRoot input_root(vm.heap, args[0]);
     std::vector<char32_t> codepoints;
     if (!decode_valid_codepoints(args[0].string->view(), codepoints)) {
-      return emit_error(vm, emissions, "array expects a valid UTF-8 string", location);
+      return emit_error(vm, emissions, "chars expects a valid UTF-8 string", location);
     }
     std::vector<Value> chars;
     chars.reserve(codepoints.size());
@@ -981,10 +984,15 @@ Result array_function(VM& vm, std::span<Value> args, std::vector<Value>& emissio
     }
     return emit_new_array(vm, chars, location, emissions);
   }
-  if (args.size() == 1 && array_argument(args[0])) {
+  if (array_argument(args[0])) {
     emissions.push_back(args[0]);
     return Result::normal();
   }
+  return emit_error(vm, emissions, "chars expects a string or array", location);
+}
+
+Result array_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
   Array* array = vm.heap.allocate_array(args.size());
   std::span<Value> slots = array->slots();
   for (std::size_t i = 0; i < args.size(); ++i) {
@@ -2927,6 +2935,218 @@ Result argblock_macro(VM& vm, std::span<Value> args, std::vector<Value>& emissio
   return Result::normal();
 }
 
+Result range_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.size() < 2 || args.size() > 3) {
+    return emit_error(vm, emissions, "range expects two or three arguments", location);
+  }
+  if (!all_numbers(args)) {
+    return emit_error(vm, emissions, "range expects numbers", location);
+  }
+  if (!any_float(args)) {
+    const std::int64_t start = args[0].integer;
+    const std::int64_t end = args[1].integer;
+    const std::int64_t step = args.size() == 3 ? args[2].integer : 1;
+    if (step == 0) {
+      const Result result = emit_empty_array(vm, location, emissions);
+      emit_warning(vm, emissions, "range step must not be zero", location);
+      return result;
+    }
+    if ((step > 0 && start > end) || (step < 0 && start < end)) {
+      const Result result = emit_empty_array(vm, location, emissions);
+      emit_warning(vm, emissions,
+                   step > 0 ? "range step must be negative" : "range step must be positive",
+                   location);
+      return result;
+    }
+    if (start == end) {
+      return emit_empty_array(vm, location, emissions);
+    }
+    const std::uint64_t diff =
+        step > 0 ? static_cast<std::uint64_t>(end) - static_cast<std::uint64_t>(start)
+                 : static_cast<std::uint64_t>(start) - static_cast<std::uint64_t>(end);
+    const std::uint64_t stride = step > 0
+                                     ? static_cast<std::uint64_t>(step)
+                                     : static_cast<std::uint64_t>(-(step + 1)) + std::uint64_t{1};
+    const std::uint64_t count = diff / stride + (diff % stride != 0 ? 1 : 0);
+    if (count > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()) ||
+        !array_size_valid(static_cast<std::size_t>(count))) {
+      return emit_error(vm, emissions, "array size overflow", location);
+    }
+    std::vector<Value> values;
+    values.reserve(static_cast<std::size_t>(count));
+    std::int64_t current = start;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+      values.push_back(Value::from_int(current, location));
+      if (i + 1 < static_cast<std::size_t>(count)) {
+        current += step;
+      }
+    }
+    return emit_new_array(vm, values, location, emissions);
+  }
+  const double start = number_as_double(args[0]);
+  const double end = number_as_double(args[1]);
+  const double step = args.size() == 3 ? number_as_double(args[2]) : 1.0;
+  if (!std::isfinite(start) || !std::isfinite(end) || !std::isfinite(step)) {
+    return emit_error(vm, emissions, "range expects finite numbers", location);
+  }
+  if (step == 0.0) {
+    const Result result = emit_empty_array(vm, location, emissions);
+    emit_warning(vm, emissions, "range step must not be zero", location);
+    return result;
+  }
+  if ((step > 0.0 && start > end) || (step < 0.0 && start < end)) {
+    const Result result = emit_empty_array(vm, location, emissions);
+    emit_warning(vm, emissions,
+                 step > 0.0 ? "range step must be negative" : "range step must be positive",
+                 location);
+    return result;
+  }
+  if (start == end) {
+    return emit_empty_array(vm, location, emissions);
+  }
+  const double span = step > 0.0 ? (end - start) / step : (start - end) / (-step);
+  if (!std::isfinite(span) || span > static_cast<double>(std::numeric_limits<std::size_t>::max())) {
+    return emit_error(vm, emissions, "array size overflow", location);
+  }
+  const std::size_t maximum = static_cast<std::size_t>(std::ceil(span)) + 1;
+  if (!array_size_valid(maximum)) {
+    return emit_error(vm, emissions, "array size overflow", location);
+  }
+  std::vector<Value> values;
+  values.reserve(maximum > 1 ? maximum - 1 : maximum);
+  double value = start;
+  std::size_t iterations = 0;
+  while (step > 0.0 ? value < end : value > end) {
+    if (iterations >= maximum) {
+      break;
+    }
+    values.push_back(Value::from_float(value, location));
+    const double next = value + step;
+    if (next == value) {
+      break;
+    }
+    value = next;
+    ++iterations;
+  }
+  return emit_new_array(vm, values, location, emissions);
+}
+
+Result contains_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                         SourceLocation location) {
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "contains expects two arguments", location);
+  }
+  if (array_argument(args[0])) {
+    const Array* array = args[0].array;
+    bool found = false;
+    for (const Value& element : array->elements()) {
+      if (values_equal(element, args[1])) {
+        found = true;
+        break;
+      }
+    }
+    emissions.push_back(Value::from_bool(found, location));
+    return Result::normal();
+  }
+  if (string_argument(args[0])) {
+    if (!args[1].is_char()) {
+      return emit_error(vm, emissions, "contains expects a character", location);
+    }
+    GCRoot input_root(vm.heap, args[0]);
+    std::vector<StringUnit> units;
+    decode_string_units(args[0].string->view(), units);
+    bool found = false;
+    for (const StringUnit& unit : units) {
+      if (unit.codepoint == args[1].character) {
+        found = true;
+        break;
+      }
+    }
+    emissions.push_back(Value::from_bool(found, location));
+    return Result::normal();
+  }
+  return emit_error(vm, emissions, "contains expects an array or string", location);
+}
+
+Result search_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                       SourceLocation location) {
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "search expects two arguments", location);
+  }
+  if (array_argument(args[0])) {
+    if (!array_argument(args[1])) {
+      return emit_error(vm, emissions, "search expects an array slice", location);
+    }
+    const Array* receiver = args[0].array;
+    const Array* needle = args[1].array;
+    if (needle->length == 0) {
+      emissions.push_back(Value::from_int(0, location));
+      emissions.push_back(Value::from_bool(true, location));
+      return Result::normal();
+    }
+    if (needle->length <= receiver->length) {
+      const std::size_t limit = receiver->length - needle->length;
+      for (std::size_t i = 0; i <= limit; ++i) {
+        bool matches = true;
+        for (std::size_t j = 0; j < needle->length; ++j) {
+          if (!values_equal(receiver->elements()[i + j], needle->elements()[j])) {
+            matches = false;
+            break;
+          }
+        }
+        if (matches) {
+          emissions.push_back(Value::from_int(static_cast<std::int64_t>(i), location));
+          emissions.push_back(Value::from_bool(true, location));
+          return Result::normal();
+        }
+      }
+    }
+    emissions.push_back(Value::nil(location));
+    emissions.push_back(Value::from_bool(false, location));
+    return Result::normal();
+  }
+  if (string_argument(args[0])) {
+    if (!string_argument(args[1])) {
+      return emit_error(vm, emissions, "search expects a string substring", location);
+    }
+    GCRoot receiver_root(vm.heap, args[0]);
+    GCRoot needle_root(vm.heap, args[1]);
+    const std::string_view receiver_text = args[0].string->view();
+    const std::string_view needle_text = args[1].string->view();
+    std::vector<StringUnit> receiver;
+    std::vector<StringUnit> needle;
+    decode_string_units(receiver_text, receiver);
+    decode_string_units(needle_text, needle);
+    if (needle.empty()) {
+      emissions.push_back(Value::from_int(0, location));
+      emissions.push_back(Value::from_bool(true, location));
+      return Result::normal();
+    }
+    if (needle.size() <= receiver.size()) {
+      const std::size_t limit = receiver.size() - needle.size();
+      for (std::size_t i = 0; i <= limit; ++i) {
+        bool matches = true;
+        for (std::size_t j = 0; j < needle.size(); ++j) {
+          if (!unit_bytes_equal(receiver_text, receiver[i + j], needle_text, needle[j])) {
+            matches = false;
+            break;
+          }
+        }
+        if (matches) {
+          emissions.push_back(Value::from_int(static_cast<std::int64_t>(i), location));
+          emissions.push_back(Value::from_bool(true, location));
+          return Result::normal();
+        }
+      }
+    }
+    emissions.push_back(Value::nil(location));
+    emissions.push_back(Value::from_bool(false, location));
+    return Result::normal();
+  }
+  return emit_error(vm, emissions, "search expects an array or string", location);
+}
+
 template <bool Starts>
 Result starts_ends_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
                             SourceLocation location) {
@@ -3753,6 +3973,7 @@ void register_functions(VM& vm) {
   (void)vm.define_function("do", make_function(1, VARIADIC, do_function, true, false));
   (void)vm.define_function("quiet", make_function(1, 1, quiet_function, true, false));
   (void)vm.define_function("array", make_function(0, VARIADIC, array_function));
+  (void)vm.define_function("chars", make_function(1, 1, chars_function));
   (void)vm.define_function("any", make_function(0, 0, any_function));
   const SymbolId forever_symbol = vm.intern("forever");
   (void)vm.define_function(
@@ -3779,6 +4000,9 @@ void register_functions(VM& vm) {
   (void)vm.define_function("starts_with", make_function(2, 2, starts_ends_function<true>));
   (void)vm.define_function("ends_with", make_function(2, 2, starts_ends_function<false>));
   (void)vm.define_function("repeat", make_function(2, 2, repeat_function));
+  (void)vm.define_function("range", make_function(2, 3, range_function));
+  (void)vm.define_function("contains", make_function(2, 2, contains_function));
+  (void)vm.define_function("search", make_function(2, 2, search_function));
   (void)vm.define_function("int", make_function(1, 2, int_function));
   (void)vm.define_function("float", make_function(1, 2, float_function));
   (void)vm.define_function("str", make_function(1, 1, str_function));

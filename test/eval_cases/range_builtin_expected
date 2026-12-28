@@ -1,0 +1,27 @@
+\array(0, 1, 2, 3, 4)
+\array(0, 2, 4)
+\array(5, 3, 1)
+\array()
+\array()
+\array()
+\array()
+\array()
+\array(0.0, 0.25, 0.5, 0.75)
+\array(1.0, 0.5)
+\array(-2, -1, 0, 1)
+\array(-2, -4)
+\warn("range step must not be zero")
+\warn("range step must be positive")
+\warn("range step must be negative")
+\error("range expects numbers")
+" "
+\array(1)
+\warn("too many arguments")
+" "
+\error("range expects numbers")
+" "
+\error("range expects numbers")
+" "
+\error("array size overflow")
+" "
+\error("array size overflow")

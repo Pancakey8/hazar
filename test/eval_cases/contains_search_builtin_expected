@@ -1,0 +1,43 @@
+\true
+\false
+\true
+\true
+\true
+\false
+1
+\true
+\nil
+\false
+0
+\true
+\nil
+\false
+2
+\true
+1
+\true
+\nil
+\false
+0
+\true
+\nil
+\false
+2
+\true
+\nil
+\false
+\error("contains expects an array or string")
+" "
+\error("contains expects a character")
+" "
+\error("contains expects a character")
+" "
+\error("search expects an array or string")
+" "
+\error("search expects an array slice")
+" "
+\error("search expects a string substring")
+" "
+\error("search expects a string substring")
+" "
+\error("contains expects an array or string")

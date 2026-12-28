@@ -34,4 +34,4 @@
 " "
 \error("enumerate expects a valid UTF-8 string")
 " "
-\error("array expects a valid UTF-8 string")
+\error("chars expects a valid UTF-8 string")

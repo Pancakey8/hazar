@@ -1,0 +1,11 @@
+\array()
+\array('a', 'é')
+\true
+\array("x")
+\array(\array(1, 2))
+\true
+\error("chars expects a string or array")
+" "
+\error("chars expects a string or array")
+" "
+\error("chars expects a string or array")
