@@ -1,6 +1,7 @@
 #include <hazar/pipeline.hpp>
 
 #include <hazar/backend.hpp>
+#include <hazar/utf8.hpp>
 #include <hazar/vm.hpp>
 #include <hazar/vm/eval.hpp>
 
@@ -40,6 +41,8 @@ const char* type_name(ValueType type) {
     return "closure";
   case ValueType::ARRAY:
     return "array";
+  case ValueType::CHAR:
+    return "char";
   }
   return "unknown";
 }
@@ -126,6 +129,9 @@ private:
     apply_source(value, source, record);
     if (value.is_string() && value.string != nullptr) {
       record.text = std::string(value.string->view());
+    }
+    if (value.is_char() && utf8::is_scalar(value.character)) {
+      record.text = utf8::encode(value.character);
     }
     if (value.is_object() && value.object != nullptr) {
       record.constructor = std::string(vm.symbol_name(value.object->ctor_symbol));

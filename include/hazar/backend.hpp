@@ -19,7 +19,7 @@ struct Backend;
 using BackendHandler = std::function<void(Backend&, VM&, const Value&, std::ostream&)>;
 
 struct Backend {
-  static constexpr std::size_t value_type_count = static_cast<std::size_t>(ValueType::ARRAY) + 1;
+  static constexpr std::size_t value_type_count = static_cast<std::size_t>(ValueType::CHAR) + 1;
 
   std::array<std::optional<BackendHandler>, value_type_count> value_handlers;
   std::unordered_map<SymbolId, BackendHandler> constructor_handlers;

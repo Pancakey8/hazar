@@ -63,6 +63,8 @@ const LEAF_CLASSES = {
   FLOAT_VALUE: "token--number",
   STRING_LITERAL: "token--string",
   STRING_VALUE: "token--string",
+  CHAR_LITERAL: "token--string",
+  CHAR_VALUE: "token--string",
   BOOL_VALUE: "token--atom",
   NIL_VALUE: "token--atom",
   SYMBOL_VALUE: "token--identifier",
@@ -148,18 +150,30 @@ function isDigit(character) {
   return code >= 48 && code <= 57;
 }
 
+const { ID_START, ID_CONTINUE } = (() => {
+  try {
+    return {
+      ID_START: new RegExp("^\\p{ID_Start}$", "u"),
+      ID_CONTINUE: new RegExp("^\\p{ID_Continue}$", "u"),
+    };
+  } catch {
+    return {
+      ID_START: /^[A-Za-z_]$/,
+      ID_CONTINUE: /^[A-Za-z0-9_]$/,
+    };
+  }
+})();
+
+function codePointString(text, index) {
+  return String.fromCodePoint(text.codePointAt(index));
+}
+
 function isIdentifierStart(character) {
-  const code = character.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95 ||
-    code >= 128
-  );
+  return character === "_" || ID_START.test(character);
 }
 
 function isIdentifierContinue(character) {
-  return isIdentifierStart(character) || isDigit(character);
+  return ID_CONTINUE.test(character);
 }
 
 function classifyIdentifier(raw, contextKind, node, state) {
@@ -313,11 +327,42 @@ export function renderGapTokens(text, contextKind, node = null, state = null) {
       continue;
     }
 
-    if (isIdentifierStart(character)) {
+    if (character === "'") {
       const start = index;
       index += 1;
-      while (index < text.length && isIdentifierContinue(text[index])) {
-        index += 1;
+      while (index < text.length) {
+        const current = text[index];
+        if (current === "\\") {
+          index += Math.min(2, text.length - index);
+          continue;
+        }
+        if (current === "'") {
+          if (text[index + 1] === "'") {
+            index += 2;
+            continue;
+          }
+          index += 1;
+          break;
+        }
+        if (current === "\n" || current === "\r") {
+          break;
+        }
+        index += codePointString(text, index).length;
+      }
+      span("token--string", text.slice(start, index));
+      continue;
+    }
+
+    if (isIdentifierStart(codePointString(text, index))) {
+      const start = index;
+      let codePoint = codePointString(text, index);
+      index += codePoint.length;
+      while (index < text.length) {
+        codePoint = codePointString(text, index);
+        if (!isIdentifierContinue(codePoint)) {
+          break;
+        }
+        index += codePoint.length;
       }
       const raw = text.slice(start, index);
       span(classifyIdentifier(raw, contextKind, node, contextState), raw);

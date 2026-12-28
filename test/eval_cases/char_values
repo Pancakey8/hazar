@@ -1,0 +1,26 @@
+::
+emit 'a'
+emit 'é'
+emit '😀'
+emit '\n'
+emit '\t'
+emit '\r'
+emit '\\'
+emit '\''
+emit '"'
+emit '\u(0)'
+emit eq('a', 'a')
+emit eq('a', 'b')
+emit neq('a', 'b')
+emit less('a', 'b')
+emit greater('é', 'a')
+emit less_eq('a', 'a')
+emit greater_eq('a', 'b')
+emit sorted(array('c', 'a', 'b'))
+type Box(value: char)
+emit Box('x')
+match 'b' {
+  'a' -> { "no" },
+  'b' -> { "yes" }
+}
+::

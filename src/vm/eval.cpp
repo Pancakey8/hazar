@@ -84,7 +84,8 @@ bool extract_ast_sequence(const VM& vm, const Value& value, std::span<const Valu
 
 bool is_primitive_type_name(std::string_view name) {
   return name == "int" || name == "float" || name == "string" || name == "nil" || name == "bool" ||
-         name == "symbol" || name == "object" || name == "closure" || name == "array";
+         name == "symbol" || name == "object" || name == "closure" || name == "array" ||
+         name == "char";
 }
 
 bool known_type_hint(const VM& vm, SymbolId hint, SymbolId declaring) {
@@ -120,6 +121,9 @@ bool value_matches_type(const VM& vm, SymbolId hint, const Value& value) {
   }
   if (name == "array") {
     return value.is_array() && value.array != nullptr;
+  }
+  if (name == "char") {
+    return value.is_char();
   }
   if (vm.ctors.contains(hint)) {
     return value.is_object() && value.object != nullptr && value.object->ctor_symbol == hint;

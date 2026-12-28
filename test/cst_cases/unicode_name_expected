@@ -1,0 +1,3 @@
+DOCUMENT 0..6
+  EXPRESSION_ESCAPE 0..6 text="\\"
+    VARIABLE_EXPRESSION 1..6 name="caf\xc3\xa9" text="caf\xc3\xa9"

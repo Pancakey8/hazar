@@ -13,6 +13,8 @@ set(HAZAR_CORE_SOURCES
     src/vm/eval.cpp
     src/cst.cpp
     src/hash_reader.cpp
+    src/utf8.cpp
+    src/unicode.cpp
 )
 
 add_library(hazar ${HAZAR_CORE_SOURCES})
@@ -28,6 +30,12 @@ target_include_directories(hazar PUBLIC
 )
 
 target_compile_features(hazar PUBLIC cxx_std_23)
+
+if(NOT EMSCRIPTEN)
+    find_package(ICU COMPONENTS uc REQUIRED)
+    target_compile_definitions(hazar PRIVATE HAZAR_USE_ICU)
+    target_link_libraries(hazar PRIVATE ICU::uc)
+endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(hazar PRIVATE
@@ -105,6 +113,37 @@ if(NOT EMSCRIPTEN)
         NAME reader
         COMMAND reader_tests ${CMAKE_CURRENT_SOURCE_DIR}/test/reader_cases
     )
+
+    add_executable(utf8_tests test/utf8.cpp)
+    target_link_libraries(utf8_tests PRIVATE hazar)
+    target_compile_features(utf8_tests PRIVATE cxx_std_23)
+
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(utf8_tests PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+            -Werror
+        )
+    endif()
+
+    add_test(
+        NAME utf8
+        COMMAND utf8_tests
+    )
+
+    add_executable(generate_unicode_tables tools/generate_unicode_tables.cpp)
+    target_link_libraries(generate_unicode_tables PRIVATE ICU::uc)
+    target_compile_features(generate_unicode_tables PRIVATE cxx_std_23)
+
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(generate_unicode_tables PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+            -Werror
+        )
+    endif()
 
     add_executable(eval_tests test/eval.cpp)
     target_link_libraries(eval_tests PRIVATE hazar)

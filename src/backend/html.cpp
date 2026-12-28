@@ -1,5 +1,6 @@
 #include <hazar/backend.hpp>
 
+#include <hazar/utf8.hpp>
 #include <hazar/vm.hpp>
 
 #include <cstddef>
@@ -92,6 +93,12 @@ void write_diagnostic(Backend& backend, VM& vm, const Value& value, std::ostream
 void handle_string(Backend&, VM&, const Value& value, std::ostream& out) {
   if (value.string != nullptr) {
     write_escaped(value.string->view(), out);
+  }
+}
+
+void handle_char(Backend&, VM&, const Value& value, std::ostream& out) {
+  if (utf8::is_scalar(value.character)) {
+    write_escaped(utf8::encode(value.character), out);
   }
 }
 
@@ -286,6 +293,7 @@ Backend make_html_backend(VM& vm) {
   backend.set_value_handler(ValueType::SYMBOL, handle_pretty);
   backend.set_value_handler(ValueType::CLOSURE, handle_pretty);
   backend.set_value_handler(ValueType::ARRAY, handle_pretty);
+  backend.set_value_handler(ValueType::CHAR, handle_char);
   backend.set_constructor_handler(vm, "bold", handle_bold);
   backend.set_constructor_handler(vm, "italic", handle_italic);
   backend.set_constructor_handler(vm, "text", handle_text);

@@ -2,6 +2,7 @@
 
 #include <hazar/function.hpp>
 #include <hazar/read_context.hpp>
+#include <hazar/utf8.hpp>
 #include <hazar/vm.hpp>
 
 #include <algorithm>
@@ -30,17 +31,6 @@ bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
 bool is_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 
-bool is_name_start(char c) {
-  const auto byte = static_cast<unsigned char>(c);
-  return (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') || byte == '_' ||
-         byte >= 0x80;
-}
-
-bool is_name_continue(char c) {
-  const auto byte = static_cast<unsigned char>(c);
-  return is_name_start(c) || (byte >= '0' && byte <= '9');
-}
-
 int hex_value(char c) {
   if (c >= '0' && c <= '9') {
     return c - '0';
@@ -52,24 +42,6 @@ int hex_value(char c) {
     return c - 'A' + 10;
   }
   return -1;
-}
-
-void append_utf8(std::string& out, std::uint32_t codepoint) {
-  if (codepoint <= 0x7Fu) {
-    out.push_back(static_cast<char>(codepoint));
-  } else if (codepoint <= 0x7FFu) {
-    out.push_back(static_cast<char>(0xC0u | (codepoint >> 6u)));
-    out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-  } else if (codepoint <= 0xFFFFu) {
-    out.push_back(static_cast<char>(0xE0u | (codepoint >> 12u)));
-    out.push_back(static_cast<char>(0x80u | ((codepoint >> 6u) & 0x3Fu)));
-    out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-  } else {
-    out.push_back(static_cast<char>(0xF0u | (codepoint >> 18u)));
-    out.push_back(static_cast<char>(0x80u | ((codepoint >> 12u) & 0x3Fu)));
-    out.push_back(static_cast<char>(0x80u | ((codepoint >> 6u) & 0x3Fu)));
-    out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-  }
 }
 
 bool is_diagnostic(const VM& vm, const Value& value) {
@@ -157,6 +129,9 @@ ValueKey value_key(const Value& value) {
     break;
   case ValueType::ARRAY:
     key.payload = reinterpret_cast<std::uintptr_t>(value.array);
+    break;
+  case ValueType::CHAR:
+    key.payload = value.character;
     break;
   }
   return key;
@@ -310,6 +285,8 @@ public:
                           std::vector<Value>* warnings);
   bool parse_number(VM& vm, std::uint32_t& node, Value* out, std::vector<Value>* warnings);
   bool parse_string_value(VM& vm, std::uint32_t& node, Value* out);
+  bool parse_char_literal(std::uint32_t& node, Value* out);
+  bool scan_quoted_literal(char quote, bool single, std::string& value, std::string& error);
 
   bool parse_statement_block(VM& vm, const StatementStart& start, std::uint32_t& node);
   void recover_statement(VM& vm, std::size_t start, std::string_view fallback_message);
@@ -559,6 +536,10 @@ const char* node_kind_name(NodeKind kind) {
     return "ARRAY_VALUE";
   case NodeKind::CLOSURE_VALUE:
     return "CLOSURE_VALUE";
+  case NodeKind::CHAR_LITERAL:
+    return "CHAR_LITERAL";
+  case NodeKind::CHAR_VALUE:
+    return "CHAR_VALUE";
   }
   return "UNKNOWN";
 }
@@ -854,16 +835,19 @@ std::optional<std::string> Parser::parse_name() {
     advance(1);
     return name;
   }
-  if (!is_name_start(peek())) {
+  const bool start = peek() == '_' || utf8::is_name_start_at(source, position);
+  if (!start) {
     restore_state(saved);
     return std::nullopt;
   }
   std::string name;
-  name.push_back(peek());
-  advance(1);
-  while (!at_end() && is_name_continue(peek())) {
-    name.push_back(peek());
-    advance(1);
+  while (!at_end()) {
+    if (!utf8::is_name_continue_at(source, position)) {
+      break;
+    }
+    const utf8::Decoded decoded = utf8::decode(source, position);
+    name.append(source, position, decoded.length);
+    advance(decoded.length);
   }
   return name;
 }
@@ -895,11 +879,11 @@ bool Parser::parse_unicode_escape(std::string& out) {
     return false;
   }
   advance(1);
-  if (overflow || codepoint > 0x10FFFFu || (codepoint >= 0xD800u && codepoint <= 0xDFFFu)) {
+  if (overflow || codepoint > 0x10FFFFu || (codepoint >= 0xD800u && codepoint <= 0xDFFFu) ||
+      !utf8::is_scalar(codepoint)) {
     return false;
   }
-  append_utf8(out, codepoint);
-  return true;
+  return utf8::encode(codepoint, out);
 }
 
 std::optional<std::size_t> Parser::marker_length() const {
@@ -1529,6 +1513,10 @@ std::uint32_t Parser::build_primitive_node(VM& vm, const Value& value, std::size
     kind = NodeKind::ARRAY_VALUE;
     text = "array";
     break;
+  case ValueType::CHAR:
+    kind = NodeKind::CHAR_VALUE;
+    text = utf8::is_scalar(value.character) ? utf8::encode(value.character) : std::string();
+    break;
   }
   return add_node(kind, start, end, name, text);
 }
@@ -2058,35 +2046,45 @@ bool Parser::parse_number(VM& vm, std::uint32_t& node, Value* out, std::vector<V
   return true;
 }
 
-bool Parser::parse_string_value(VM& vm, std::uint32_t& node, Value* out) {
-  const CursorState saved = save_state();
-  if (at_end() || peek() != '"') {
+bool Parser::scan_quoted_literal(char quote, bool single, std::string& value, std::string& error) {
+  if (at_end() || peek() != quote) {
     return false;
   }
-  const std::size_t start = position;
   advance(1);
-  std::string value;
   while (!at_end()) {
     const char c = peek();
-    if (c == '"') {
-      if (position + 1 < source.size() && source[position + 1] == '"') {
-        value.push_back('"');
+    if (c == quote) {
+      if (position + 1 < source.size() && source[position + 1] == quote) {
+        value.push_back(quote);
         advance(2);
         continue;
       }
       advance(1);
-      const SourceLocation location = make_location(start, position);
-      node = add_node(NodeKind::STRING_LITERAL, start, position, {}, value);
-      if (out != nullptr) {
-        *out = Value::from_string(vm.heap.allocate_string(value), location);
-        register_value(*out, node);
+      if (single) {
+        if (value.empty()) {
+          error = "character literal must contain exactly one character";
+          return false;
+        }
+        const utf8::Decoded decoded = utf8::decode(value, 0);
+        if (!decoded.valid) {
+          error = "character literal is not valid UTF-8";
+          return false;
+        }
+        if (decoded.length != value.size()) {
+          error = "character literal must contain exactly one character";
+          return false;
+        }
       }
       return true;
+    }
+    if (single && (c == '\n' || c == '\r')) {
+      error = "character literal cannot contain a newline";
+      return false;
     }
     if (c == '\\') {
       advance(1);
       if (at_end()) {
-        restore_state(saved);
+        error = single ? "unterminated character literal" : "unterminated string literal";
         return false;
       }
       const char escape = peek();
@@ -2099,8 +2097,8 @@ bool Parser::parse_string_value(VM& vm, std::uint32_t& node, Value* out) {
       } else if (escape == 't') {
         value.push_back('\t');
         advance(1);
-      } else if (escape == '"') {
-        value.push_back('"');
+      } else if (escape == quote) {
+        value.push_back(quote);
         advance(1);
       } else if (escape == '\\') {
         value.push_back('\\');
@@ -2108,11 +2106,12 @@ bool Parser::parse_string_value(VM& vm, std::uint32_t& node, Value* out) {
       } else if (escape == 'u') {
         advance(1);
         if (!parse_unicode_escape(value)) {
-          restore_state(saved);
+          error = single ? "invalid unicode escape in character literal"
+                         : "invalid unicode escape in string literal";
           return false;
         }
       } else {
-        restore_state(saved);
+        error = single ? "invalid character escape" : "invalid string escape";
         return false;
       }
       continue;
@@ -2120,8 +2119,52 @@ bool Parser::parse_string_value(VM& vm, std::uint32_t& node, Value* out) {
     value.push_back(c);
     advance(1);
   }
-  restore_state(saved);
+  error = single ? "unterminated character literal" : "unterminated string literal";
   return false;
+}
+
+bool Parser::parse_string_value(VM& vm, std::uint32_t& node, Value* out) {
+  const CursorState saved = save_state();
+  if (at_end() || peek() != '"') {
+    return false;
+  }
+  const std::size_t start = position;
+  std::string value;
+  std::string error;
+  if (!scan_quoted_literal('"', false, value, error)) {
+    restore_state(saved);
+    return false;
+  }
+  const SourceLocation location = make_location(start, position);
+  node = add_node(NodeKind::STRING_LITERAL, start, position, {}, value);
+  if (out != nullptr) {
+    *out = Value::from_string(vm.heap.allocate_string(value), location);
+    register_value(*out, node);
+  }
+  return true;
+}
+
+bool Parser::parse_char_literal(std::uint32_t& node, Value* out) {
+  const CursorState saved = save_state();
+  if (at_end() || peek() != '\'') {
+    return false;
+  }
+  const std::size_t start = position;
+  std::string value;
+  std::string error;
+  if (!scan_quoted_literal('\'', true, value, error)) {
+    fail(error);
+    restore_state(saved);
+    return false;
+  }
+  const utf8::Decoded decoded = utf8::decode(value, 0);
+  const SourceLocation location = make_location(start, position);
+  node = add_node(NodeKind::CHAR_LITERAL, start, position, {}, value);
+  if (out != nullptr) {
+    *out = Value::from_char(decoded.codepoint, location);
+    register_value(*out, node);
+  }
+  return true;
 }
 
 bool Parser::parse_bind_pattern(VM& vm, std::uint32_t& node, Value* out,
@@ -2135,7 +2178,7 @@ bool Parser::parse_bind_pattern(VM& vm, std::uint32_t& node, Value* out,
       return false;
     }
     const std::size_t end = position + word.size();
-    return end >= source.size() || !is_name_continue(source[end]);
+    return end >= source.size() || !utf8::is_name_continue_at(source, end);
   };
   if (keyword("true")) {
     advance(4);
@@ -2170,6 +2213,21 @@ bool Parser::parse_bind_pattern(VM& vm, std::uint32_t& node, Value* out,
     Value value = Value::nil();
     GCRoot value_root(vm.heap, &value);
     if (!parse_string_value(vm, literal, out != nullptr ? &value : nullptr)) {
+      return false;
+    }
+    node = add_node(NodeKind::LITERAL_PATTERN, start, position, {},
+                    std::string_view(source).substr(start, position - start), 0, {literal});
+    if (out != nullptr) {
+      *out = value;
+      register_value(*out, node);
+    }
+    return true;
+  }
+  if (c == '\'') {
+    std::uint32_t literal = 0;
+    Value value = Value::nil();
+    GCRoot value_root(vm.heap, &value);
+    if (!parse_char_literal(literal, out != nullptr ? &value : nullptr)) {
       return false;
     }
     node = add_node(NodeKind::LITERAL_PATTERN, start, position, {},
@@ -3007,6 +3065,16 @@ bool Parser::parse_primary_expression(VM& vm, std::uint32_t& node, Value* out,
   if (c == '"') {
     if (!parse_string_value(vm, node, out)) {
       fail("string: invalid literal");
+      restore_state(saved);
+      return false;
+    }
+    return true;
+  }
+  if (c == '\'') {
+    if (!parse_char_literal(node, out)) {
+      if (!failure) {
+        fail("char: invalid literal");
+      }
       restore_state(saved);
       return false;
     }
@@ -4239,6 +4307,14 @@ struct Lowerer {
     return make_ctor("warn", fields, location);
   }
 
+  Value make_char_value(std::string_view text, SourceLocation location) {
+    const utf8::Decoded decoded = utf8::decode(text, 0);
+    if (!decoded.valid || decoded.length != text.size() || !utf8::is_scalar(decoded.codepoint)) {
+      return Value::nil(location);
+    }
+    return Value::from_char(decoded.codepoint, location);
+  }
+
   bool is_statement_node(const Node& n) const {
     switch (n.kind) {
     case NodeKind::LET_STATEMENT:
@@ -4844,6 +4920,9 @@ struct Lowerer {
       emissions.push_back(
           Value::from_string(vm.heap.allocate_string(cst.text_of(n)), make_location(n)));
       return;
+    case NodeKind::CHAR_VALUE:
+      emissions.push_back(make_char_value(cst.text_of(n), make_location(n)));
+      return;
     case NodeKind::SYMBOL_VALUE: {
       std::string_view name = cst.name_of(n);
       if (name.empty())
@@ -4952,6 +5031,12 @@ struct Lowerer {
       }
       return;
     }
+    case NodeKind::CHAR_LITERAL:
+      emissions.push_back(make_char_value(cst.text_of(n), make_location(n)));
+      return;
+    case NodeKind::CHAR_VALUE:
+      emissions.push_back(make_char_value(cst.text_of(n), make_location(n)));
+      return;
     case NodeKind::NIL_VALUE:
       emissions.push_back(Value::nil(make_location(n)));
       return;

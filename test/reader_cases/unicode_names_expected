@@ -1,0 +1,4 @@
+\do(\let(\sym(café), 1), \let(\sym(λ), \sym(café)), \let(\sym(é), 2), \defun(\sym(αβ), \array(\sym(δ)), \array(\sym(ε)), \nil, \block(\emit(\sym(δ)), \αβ(\sym(δ)))), \match(1, \sym(trueé), \block(\sym(trueé))))
+\sym(café)
+"😀 "
+\sym(sp ace)

@@ -238,6 +238,27 @@ void test_value_records() {
   const hazar::pipeline::Result empty = hazar::pipeline::run("");
   check(empty.values.empty(), "empty run has no values");
   check(empty.roots.empty(), "empty run has no roots");
+
+  const hazar::pipeline::Result character = hazar::pipeline::run("\\'a'");
+  check_equal(character.html, "a", "char html text");
+  check(character.values.size() == 1, "char record count");
+  if (!character.values.empty()) {
+    const hazar::pipeline::ValueRecord& record = character.values[0];
+    check(record.type == hazar::ValueType::CHAR, "char record type");
+    check_equal(record.text, "a", "char record text");
+    check_equal(record.pretty, "'a'", "char record pretty");
+  }
+  const hazar::pipeline::Result escaped_char = hazar::pipeline::run("\\'<'");
+  check_equal(escaped_char.html, "&lt;", "char html escapes");
+  if (!escaped_char.values.empty()) {
+    check_equal(escaped_char.values[0].text, "<", "char record raw less than");
+    check_equal(escaped_char.values[0].pretty, "'<'", "char record pretty less than");
+  }
+  const hazar::pipeline::Result multibyte_char = hazar::pipeline::run("\\'é'");
+  check_equal(multibyte_char.html, "é", "multibyte char html");
+  if (!multibyte_char.values.empty()) {
+    check_equal(multibyte_char.values[0].text, "é", "multibyte char record text");
+  }
 }
 
 void test_diagnostics() {

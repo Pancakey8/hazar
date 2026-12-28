@@ -1,0 +1,2 @@
+\error("character literal cannot contain a newline")
+" a' rest"

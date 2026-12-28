@@ -2,6 +2,7 @@
 
 #include <hazar/fixed_string.hpp>
 #include <hazar/hash_reader.hpp>
+#include <hazar/utf8.hpp>
 #include <hazar/vm.hpp>
 #include <hazar/vm/eval.hpp>
 
@@ -753,13 +754,8 @@ Result len_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions
     return emit_error(vm, emissions, "len expects one argument", location);
   }
   if (args[0].is_string() && args[0].string != nullptr) {
-    const std::string_view text = args[0].string->view();
-    std::int64_t count = 0;
-    for (const char c : text) {
-      if ((static_cast<unsigned char>(c) & 0xC0u) != 0x80u) {
-        ++count;
-      }
-    }
+    const std::int64_t count =
+        static_cast<std::int64_t>(utf8::codepoint_count(args[0].string->view()));
     emissions.push_back(Value::from_int(count, location));
     return Result::normal();
   }

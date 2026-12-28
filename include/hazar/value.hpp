@@ -37,6 +37,7 @@ enum class ValueType : std::uint8_t {
   SYMBOL,
   CLOSURE,
   ARRAY,
+  CHAR,
 };
 
 struct SourceLocation {
@@ -62,6 +63,7 @@ struct Value {
     SymbolId symbol;
     Closure* closure;
     Array* array;
+    char32_t character;
   };
   SourceLocation source;
 
@@ -74,6 +76,7 @@ struct Value {
   static Value from_symbol(SymbolId value, SourceLocation location = {});
   static Value from_closure(Closure* value, SourceLocation location = {});
   static Value from_array(Array* value, SourceLocation location = {});
+  static Value from_char(char32_t value, SourceLocation location = {});
 
   bool is_nil() const;
   bool is_bool() const;
@@ -84,6 +87,7 @@ struct Value {
   bool is_symbol() const;
   bool is_closure() const;
   bool is_array() const;
+  bool is_char() const;
 };
 
 static_assert(sizeof(Value) == 24);

@@ -81,6 +81,8 @@ enum class NodeKind : std::uint16_t {
   SYMBOL_VALUE,
   ARRAY_VALUE,
   CLOSURE_VALUE,
+  CHAR_LITERAL,
+  CHAR_VALUE,
 };
 
 namespace flags {

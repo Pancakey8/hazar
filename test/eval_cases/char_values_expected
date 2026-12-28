@@ -1,0 +1,20 @@
+'a'
+'é'
+'😀'
+'\n'
+'\t'
+'\r'
+'\\'
+'\''
+'"'
+'\u(0)'
+\true
+\false
+\true
+\true
+\true
+\true
+\false
+\array('a', 'b', 'c')
+\Box('x')
+"yes"

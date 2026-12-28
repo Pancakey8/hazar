@@ -1,0 +1,9 @@
+\error("character literal must contain exactly one character")
+" "
+\error("character literal must contain exactly one character")
+" "
+\error("invalid unicode escape in character literal")
+"' "
+\error("invalid unicode escape in character literal")
+"' "
+\error("character literal is not valid UTF-8")

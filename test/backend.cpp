@@ -85,6 +85,10 @@ void test_value_types() {
               "<span class=\"backend-fallback\">1.5</span>", "float fallback");
   check_equal(render(backend, vm, string_value(vm, "<&>\"'")), "&lt;&amp;&gt;&quot;&#39;",
               "string escapes html");
+  check_equal(render(backend, vm, hazar::Value::from_char(U'a')), "a", "char renders text");
+  check_equal(render(backend, vm, hazar::Value::from_char(U'é')), "é",
+              "multibyte char renders text");
+  check_equal(render(backend, vm, hazar::Value::from_char(U'<')), "&lt;", "char escapes html");
   check_equal(render(backend, vm, hazar::Value::from_symbol(vm.intern("alpha"))),
               "<span class=\"backend-fallback\">\\sym(alpha)</span>", "symbol fallback");
   hazar::Closure* closure = vm.heap.allocate_closure(0, 0, {});

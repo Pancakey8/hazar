@@ -1,0 +1,14 @@
+::
+let café = 1
+let λ = café
+let é = 2
+fun αβ(δ, ε?) {
+  emit δ
+  αβ(δ)
+}
+match 1 {
+  trueé -> { trueé }
+}
+::
+\café😀
+\`sp ace`

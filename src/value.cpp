@@ -1,5 +1,7 @@
 #include <hazar/value.hpp>
 
+#include <hazar/utf8.hpp>
+
 #include <cassert>
 #include <charconv>
 #include <cstring>
@@ -91,6 +93,15 @@ Value Value::from_array(Array* input, SourceLocation location) {
   return value;
 }
 
+Value Value::from_char(char32_t input, SourceLocation location) {
+  assert(utf8::is_scalar(input));
+  Value value;
+  value.type = ValueType::CHAR;
+  value.character = input;
+  value.source = location;
+  return value;
+}
+
 bool Value::is_nil() const { return type == ValueType::NIL; }
 bool Value::is_bool() const { return type == ValueType::BOOL; }
 bool Value::is_int() const { return type == ValueType::INT; }
@@ -100,6 +111,7 @@ bool Value::is_object() const { return type == ValueType::OBJECT; }
 bool Value::is_symbol() const { return type == ValueType::SYMBOL; }
 bool Value::is_closure() const { return type == ValueType::CLOSURE; }
 bool Value::is_array() const { return type == ValueType::ARRAY; }
+bool Value::is_char() const { return type == ValueType::CHAR; }
 
 namespace {
 
@@ -142,6 +154,8 @@ bool values_equal(const Value& left, const Value& right) {
     return left.closure == right.closure;
   case ValueType::ARRAY:
     return left.array == right.array;
+  case ValueType::CHAR:
+    return left.character == right.character;
   case ValueType::INT:
   case ValueType::FLOAT:
     return false;
@@ -169,6 +183,15 @@ ValueOrder compare_values(const Value& left, const Value& right) {
       return ValueOrder::LESS;
     }
     if (left.integer > right.integer) {
+      return ValueOrder::GREATER;
+    }
+    return ValueOrder::EQUAL;
+  }
+  if (left.is_char() && right.is_char()) {
+    if (left.character < right.character) {
+      return ValueOrder::LESS;
+    }
+    if (left.character > right.character) {
       return ValueOrder::GREATER;
     }
     return ValueOrder::EQUAL;
@@ -381,6 +404,8 @@ void Heap::mark_value(const Value& value) {
     if (value.array != nullptr) {
       mark_header(&value.array->header);
     }
+    break;
+  case ValueType::CHAR:
     break;
   default:
     break;
@@ -733,6 +758,12 @@ void GCRoot::set(Value input) {
     case ValueType::CLOSURE:
       header = input.closure != nullptr ? &input.closure->header : nullptr;
       break;
+    case ValueType::ARRAY:
+      header = input.array != nullptr ? &input.array->header : nullptr;
+      break;
+    case ValueType::CHAR:
+      header = nullptr;
+      break;
     default:
       header = nullptr;
       break;
@@ -808,6 +839,40 @@ void write_escaped_string(std::string_view value, std::ostream& out) {
     }
   }
   out.put('"');
+}
+
+void write_char(char32_t codepoint, std::ostream& out) {
+  out.put('\'');
+  switch (codepoint) {
+  case '\\':
+    out << "\\\\";
+    break;
+  case '\'':
+    out << "\\'";
+    break;
+  case '\n':
+    out << "\\n";
+    break;
+  case '\r':
+    out << "\\r";
+    break;
+  case '\t':
+    out << "\\t";
+    break;
+  default:
+    if (codepoint < 0x20u || codepoint == 0x7Fu || !utf8::is_scalar(codepoint)) {
+      char buffer[16];
+      const auto result =
+          std::to_chars(buffer, buffer + sizeof(buffer), static_cast<std::uint32_t>(codepoint), 16);
+      out << "\\u(";
+      out.write(buffer, static_cast<std::streamsize>(result.ptr - buffer));
+      out.put(')');
+    } else {
+      out << utf8::encode(codepoint);
+    }
+    break;
+  }
+  out.put('\'');
 }
 
 void write_float(double value, std::ostream& out) {
@@ -894,6 +959,9 @@ void write_value(const Value& value, std::span<const std::string> symbol_names, 
       }
     }
     out.put(')');
+    break;
+  case ValueType::CHAR:
+    write_char(value.character, out);
     break;
   case ValueType::OBJECT:
     if (value.object == nullptr) {

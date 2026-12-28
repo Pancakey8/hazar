@@ -1,0 +1,3 @@
+DOCUMENT 0..4
+  EXPRESSION_ESCAPE 0..4 text="\\"
+    CHAR_LITERAL 1..4 text="a"
