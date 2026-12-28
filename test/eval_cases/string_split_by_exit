@@ -1,0 +1,17 @@
+::
+let s = "a,b,c"
+let reached = 0
+outer: {
+  split_by(s, |c| {
+    when(eq(c, 'b')) {
+      exit outer
+    }
+    throw warn("before exit")
+    false
+  })
+  reached = 1
+}
+emit "exit"
+emit reached
+emit s
+::

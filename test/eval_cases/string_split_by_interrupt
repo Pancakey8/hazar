@@ -1,0 +1,12 @@
+::
+let s = "abc"
+let sb = quiet(split_by(s, |c| {
+  when(eq(c, 'b')) {
+    throw error("split_by fail")
+  }
+  false
+}))
+emit "split_by"
+emit sb
+emit s
+::

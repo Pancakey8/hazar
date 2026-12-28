@@ -1,0 +1,7 @@
+::
+emit split_by("ab", |c| {
+  throw warn("w")
+  eq(c, 'a')
+})
+emit split_by("ab", || { true })
+::

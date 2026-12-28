@@ -1,0 +1,25 @@
+::
+emit toupper('a')
+emit toupper('é')
+emit toupper('α')
+emit toupper('中')
+emit toupper('1')
+emit tolower('A')
+emit tolower('É')
+emit tolower('Α')
+emit tolower('中')
+emit toupper("hello, world!")
+emit tolower("HELLO, É")
+emit toupper("café αβ 中 123")
+emit tolower("CAFÉ ΑΒ 中 123")
+let s = "MïxÉd 中"
+let u = toupper(s)
+emit u
+emit len(u)
+emit len(s)
+emit s
+emit toupper('😀')
+emit tolower('😀')
+emit toupper("😀é")
+emit tolower("😀É")
+::

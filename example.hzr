@@ -1,1 +1,7 @@
-\@hello
+::
+fun dönüştürücü(sayı) {
+  emit sayı + 1
+}
+::
+
+\dönüştürücü(3)

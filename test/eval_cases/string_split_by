@@ -1,0 +1,17 @@
+::
+emit split_by("", |c| { eq(c, ',') })
+emit split_by("a,,b,", |c| { eq(c, ',') })
+emit split_by("abc", |c| { eq(c, ',') })
+emit split_by(",a,,", |c| { eq(c, ',') })
+emit split_by("a1b2c3", |c| { isdecimal(c) })
+emit split_by("a😀b😀", |c| { eq(c, '😀') })
+let captured = ','
+emit split_by("x,y,z", |c| { eq(c, captured) })
+emit split_by("p|q") |c| { eq(c, '|') }
+emit split_by("a,,b,", |c| {
+  throw warn("seen")
+  eq(c, ',')
+})
+emit split_by("a,b", |c| { 1 })
+emit split_by("a,b", |c| { false })
+::

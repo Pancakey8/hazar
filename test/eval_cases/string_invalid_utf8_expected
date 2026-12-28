@@ -1,0 +1,16 @@
+\false
+\true
+\false
+\false
+"A€BÃ‰"
+"a€bÃ©"
+4
+\array("", "€b")
+\array("a€b", "c")
+\array("a€b", "c")
+\array("a", "b", "c")
+"€"
+"a€ÿb"
+\array("", "€", "")
+\array("a€b")
+2

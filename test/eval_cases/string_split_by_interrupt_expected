@@ -1,0 +1,4 @@
+"split_by"
+\nil
+"abc"
+\error("split_by fail")

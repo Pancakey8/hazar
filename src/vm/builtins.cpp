@@ -2,6 +2,7 @@
 
 #include <hazar/fixed_string.hpp>
 #include <hazar/hash_reader.hpp>
+#include <hazar/unicode.hpp>
 #include <hazar/utf8.hpp>
 #include <hazar/vm.hpp>
 #include <hazar/vm/eval.hpp>
@@ -1015,6 +1016,490 @@ Result commit_in_place(VM& vm, const Value& original, std::span<const Value> val
   }
   array->length = values.size();
   emissions.push_back(original);
+  return Result::normal();
+}
+
+struct StringUnit {
+  std::size_t offset = 0;
+  std::size_t length = 0;
+  char32_t codepoint = utf8::INVALID_CODEPOINT;
+};
+
+void decode_string_units(std::string_view text, std::vector<StringUnit>& out) {
+  out.clear();
+  out.reserve(text.size());
+  std::size_t offset = 0;
+  while (offset < text.size()) {
+    const utf8::Decoded decoded = utf8::decode(text, offset);
+    StringUnit unit;
+    unit.offset = offset;
+    unit.length = decoded.length;
+    unit.codepoint = decoded.valid ? decoded.codepoint : utf8::INVALID_CODEPOINT;
+    out.push_back(unit);
+    offset += decoded.length;
+  }
+}
+
+void decode_string_codepoints(std::string_view text, std::vector<char32_t>& out) {
+  out.clear();
+  out.reserve(text.size());
+  std::size_t offset = 0;
+  while (offset < text.size()) {
+    const utf8::Decoded decoded = utf8::decode(text, offset);
+    out.push_back(decoded.valid ? decoded.codepoint : utf8::INVALID_CODEPOINT);
+    offset += decoded.length;
+  }
+}
+
+Value allocate_utf8_string(VM& vm, std::string_view text, SourceLocation location) {
+  return Value::from_string(vm.heap.allocate_string(text), location);
+}
+
+bool unit_bytes_equal(std::string_view left_text, const StringUnit& left,
+                      std::string_view right_text, const StringUnit& right) {
+  return left.length == right.length && left_text.substr(left.offset, left.length) ==
+                                            right_text.substr(right.offset, right.length);
+}
+
+Result append_split_segment(VM& vm, std::vector<Value>& results, std::string_view segment,
+                            SourceLocation location, std::vector<Value>& emissions) {
+  if (results.size() == std::numeric_limits<std::size_t>::max() ||
+      !array_size_valid(results.size() + 1)) {
+    return emit_error(vm, emissions, "array size overflow", location);
+  }
+  const Value value = allocate_utf8_string(vm, segment, location);
+  results.push_back(value);
+  return Result::normal();
+}
+
+Result trim_impl(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                 SourceLocation location, std::string_view name, bool trim_start, bool trim_end) {
+  if (args.empty() || args.size() > 2) {
+    std::string message(name);
+    message.append(" expects one or two arguments");
+    return emit_error(vm, emissions, message, location);
+  }
+  if (!args[0].is_string() || args[0].string == nullptr) {
+    std::string message(name);
+    message.append(" expects a string");
+    return emit_error(vm, emissions, message, location);
+  }
+  const bool use_whitespace = args.size() == 1;
+  std::vector<char32_t> explicit_whitespace;
+  if (args.size() == 2) {
+    const Value& ws = args[1];
+    if (ws.is_string()) {
+      if (ws.string != nullptr) {
+        std::vector<char32_t> codepoints;
+        decode_string_codepoints(ws.string->view(), codepoints);
+        for (const char32_t codepoint : codepoints) {
+          if (codepoint != utf8::INVALID_CODEPOINT) {
+            explicit_whitespace.push_back(codepoint);
+          }
+        }
+      }
+    } else if (ws.is_array() && ws.array != nullptr) {
+      const Array* array = ws.array;
+      explicit_whitespace.reserve(array->length);
+      for (const Value& element : array->elements()) {
+        if (!element.is_char()) {
+          std::string message(name);
+          message.append(" expects a string or array of characters");
+          return emit_error(vm, emissions, message, location);
+        }
+        explicit_whitespace.push_back(element.character);
+      }
+    } else {
+      std::string message(name);
+      message.append(" expects a string or array of characters");
+      return emit_error(vm, emissions, message, location);
+    }
+    std::sort(explicit_whitespace.begin(), explicit_whitespace.end());
+    explicit_whitespace.erase(std::unique(explicit_whitespace.begin(), explicit_whitespace.end()),
+                              explicit_whitespace.end());
+  }
+  const auto should_strip = [&](char32_t codepoint) {
+    if (codepoint == utf8::INVALID_CODEPOINT) {
+      return false;
+    }
+    if (use_whitespace) {
+      return unicode::is_white_space(codepoint);
+    }
+    return std::binary_search(explicit_whitespace.begin(), explicit_whitespace.end(), codepoint);
+  };
+  GCRoot input_root(vm.heap, args[0]);
+  const std::string_view text = args[0].string->view();
+  std::vector<StringUnit> units;
+  decode_string_units(text, units);
+  std::size_t first = 0;
+  std::size_t last = units.size();
+  if (trim_start) {
+    while (first < last && should_strip(units[first].codepoint)) {
+      ++first;
+    }
+  }
+  if (trim_end) {
+    while (last > first && should_strip(units[last - 1].codepoint)) {
+      --last;
+    }
+  }
+  if (first >= last) {
+    emissions.push_back(allocate_utf8_string(vm, {}, location));
+    return Result::normal();
+  }
+  const std::size_t begin = units[first].offset;
+  const std::size_t end = units[last - 1].offset + units[last - 1].length;
+  emissions.push_back(allocate_utf8_string(vm, text.substr(begin, end - begin), location));
+  return Result::normal();
+}
+
+Function make_trim_function(std::string_view name, bool trim_start, bool trim_end) {
+  return make_function(
+      1, 2,
+      [name, trim_start, trim_end](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                   SourceLocation location) -> Result {
+        return trim_impl(vm, args, emissions, location, name, trim_start, trim_end);
+      });
+}
+
+template <typename Predicate>
+Function make_character_predicate_function(std::string_view name, Predicate predicate) {
+  return make_function(1, 1,
+                       [name, predicate](VM& vm, std::span<Value> args,
+                                         std::vector<Value>& emissions,
+                                         SourceLocation location) -> Result {
+                         if (args.size() != 1) {
+                           std::string message(name);
+                           message.append(" expects one argument");
+                           return emit_error(vm, emissions, message, location);
+                         }
+                         const Value& input = args[0];
+                         bool result = false;
+                         if (input.is_char()) {
+                           result = predicate(input.character);
+                         } else if (input.is_string() && input.string != nullptr) {
+                           std::vector<char32_t> codepoints;
+                           decode_string_codepoints(input.string->view(), codepoints);
+                           result = std::all_of(codepoints.begin(), codepoints.end(), predicate);
+                         } else {
+                           std::string message(name);
+                           message.append(" expects a character or string");
+                           return emit_error(vm, emissions, message, location);
+                         }
+                         emissions.push_back(Value::from_bool(result, location));
+                         return Result::normal();
+                       });
+}
+
+template <typename Mapper> Function make_case_map_function(std::string_view name, Mapper mapper) {
+  return make_function(1, 1,
+                       [name, mapper](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                      SourceLocation location) -> Result {
+                         if (args.size() != 1) {
+                           std::string message(name);
+                           message.append(" expects one argument");
+                           return emit_error(vm, emissions, message, location);
+                         }
+                         const Value& input = args[0];
+                         if (input.is_char()) {
+                           emissions.push_back(Value::from_char(mapper(input.character), location));
+                           return Result::normal();
+                         }
+                         if (!input.is_string() || input.string == nullptr) {
+                           std::string message(name);
+                           message.append(" expects a character or string");
+                           return emit_error(vm, emissions, message, location);
+                         }
+                         GCRoot input_root(vm.heap, input);
+                         const std::string_view text = input.string->view();
+                         std::string out;
+                         out.reserve(text.size());
+                         std::size_t offset = 0;
+                         while (offset < text.size()) {
+                           const utf8::Decoded decoded = utf8::decode(text, offset);
+                           if (decoded.valid) {
+                             const char32_t mapped = mapper(decoded.codepoint);
+                             if (!utf8::encode(mapped, out)) {
+                               out.append(text.substr(offset, decoded.length));
+                             }
+                           } else {
+                             out.append(text.substr(offset, decoded.length));
+                           }
+                           offset += decoded.length;
+                         }
+                         emissions.push_back(allocate_utf8_string(vm, out, location));
+                         return Result::normal();
+                       });
+}
+
+Result lines_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.size() != 1) {
+    return emit_error(vm, emissions, "lines expects one argument", location);
+  }
+  if (!args[0].is_string() || args[0].string == nullptr) {
+    return emit_error(vm, emissions, "lines expects a string", location);
+  }
+  GCRoot input_root(vm.heap, args[0]);
+  const std::string_view text = args[0].string->view();
+  std::vector<Value> results;
+  GCRoot results_root(vm.heap, &results);
+  std::size_t segment_start = 0;
+  std::size_t offset = 0;
+  while (offset < text.size()) {
+    const utf8::Decoded decoded = utf8::decode(text, offset);
+    if (decoded.valid && (decoded.codepoint == U'\r' || decoded.codepoint == U'\n')) {
+      const Result appended = append_split_segment(
+          vm, results, text.substr(segment_start, offset - segment_start), location, emissions);
+      if (!appended.is_normal()) {
+        return appended;
+      }
+      std::size_t next = offset + decoded.length;
+      if (decoded.codepoint == U'\r' && next < text.size()) {
+        const utf8::Decoded following = utf8::decode(text, next);
+        if (following.valid && following.codepoint == U'\n') {
+          next += following.length;
+        }
+      }
+      offset = next;
+      segment_start = offset;
+    } else {
+      offset += decoded.length;
+    }
+  }
+  const Result appended =
+      append_split_segment(vm, results, text.substr(segment_start), location, emissions);
+  if (!appended.is_normal()) {
+    return appended;
+  }
+  return emit_new_array(vm, results, location, emissions);
+}
+
+Result words_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.size() != 1) {
+    return emit_error(vm, emissions, "words expects one argument", location);
+  }
+  if (!args[0].is_string() || args[0].string == nullptr) {
+    return emit_error(vm, emissions, "words expects a string", location);
+  }
+  GCRoot input_root(vm.heap, args[0]);
+  const std::string_view text = args[0].string->view();
+  std::vector<Value> results;
+  GCRoot results_root(vm.heap, &results);
+  bool in_token = false;
+  std::size_t token_start = 0;
+  std::size_t offset = 0;
+  while (offset < text.size()) {
+    const utf8::Decoded decoded = utf8::decode(text, offset);
+    const bool whitespace = decoded.valid && unicode::is_white_space(decoded.codepoint);
+    if (whitespace) {
+      if (in_token) {
+        const Result appended = append_split_segment(
+            vm, results, text.substr(token_start, offset - token_start), location, emissions);
+        if (!appended.is_normal()) {
+          return appended;
+        }
+        in_token = false;
+      }
+    } else if (!in_token) {
+      token_start = offset;
+      in_token = true;
+    }
+    offset += decoded.length;
+  }
+  if (in_token) {
+    const Result appended =
+        append_split_segment(vm, results, text.substr(token_start), location, emissions);
+    if (!appended.is_normal()) {
+      return appended;
+    }
+  }
+  return emit_new_array(vm, results, location, emissions);
+}
+
+Result split_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                      SourceLocation location) {
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "split expects two arguments", location);
+  }
+  if (!args[0].is_string() || args[0].string == nullptr) {
+    return emit_error(vm, emissions, "split expects a string", location);
+  }
+  std::string separator_storage;
+  std::string_view separator_text;
+  if (args[1].is_char()) {
+    if (!utf8::encode(args[1].character, separator_storage) || separator_storage.empty()) {
+      return emit_error(vm, emissions, "split expects a non-empty separator", location);
+    }
+    separator_text = separator_storage;
+  } else if (args[1].is_string()) {
+    if (args[1].string == nullptr || args[1].string->view().empty()) {
+      return emit_error(vm, emissions, "split expects a non-empty separator", location);
+    }
+    separator_text = args[1].string->view();
+  } else {
+    return emit_error(vm, emissions, "split expects a character or string", location);
+  }
+  GCRoot input_root(vm.heap, args[0]);
+  GCRoot separator_root(vm.heap, args[1]);
+  const std::string_view text = args[0].string->view();
+  std::vector<StringUnit> units;
+  decode_string_units(text, units);
+  std::vector<StringUnit> separator_units;
+  decode_string_units(separator_text, separator_units);
+  if (separator_units.empty()) {
+    return emit_error(vm, emissions, "split expects a non-empty separator", location);
+  }
+  std::vector<Value> results;
+  GCRoot results_root(vm.heap, &results);
+  const std::size_t separator_size = separator_units.size();
+  std::size_t segment_start = 0;
+  std::size_t index = 0;
+  while (index < units.size()) {
+    bool matches = separator_size <= units.size() - index;
+    for (std::size_t i = 0; matches && i < separator_size; ++i) {
+      if (!unit_bytes_equal(text, units[index + i], separator_text, separator_units[i])) {
+        matches = false;
+      }
+    }
+    if (matches) {
+      const Result appended = append_split_segment(
+          vm, results, text.substr(segment_start, units[index].offset - segment_start), location,
+          emissions);
+      if (!appended.is_normal()) {
+        return appended;
+      }
+      index += separator_size;
+      segment_start = index < units.size() ? units[index].offset : text.size();
+    } else {
+      ++index;
+    }
+  }
+  const Result appended =
+      append_split_segment(vm, results, text.substr(segment_start), location, emissions);
+  if (!appended.is_normal()) {
+    return appended;
+  }
+  return emit_new_array(vm, results, location, emissions);
+}
+
+Result split_by_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                         SourceLocation location, SymbolId work_symbol) {
+  if (args.size() != 2) {
+    return named_error(vm, emissions, "split_by", " expects a string and a closure", location);
+  }
+  if (!args[0].is_string() || args[0].string == nullptr) {
+    return named_error(vm, emissions, "split_by", " expects a string", location);
+  }
+  if (!args[1].is_closure() || args[1].closure == nullptr) {
+    return named_error(vm, emissions, "split_by", " expects a closure", location);
+  }
+  GCRoot input_root(vm.heap, args[0]);
+  GCRoot closure_root(vm.heap, args[1]);
+  const std::string_view text = args[0].string->view();
+  std::vector<Value> results;
+  std::vector<Value> diagnostics;
+  GCRoot results_root(vm.heap, &results);
+  GCRoot diagnostics_root(vm.heap, &diagnostics);
+  Value callback_value = Value::nil(location);
+  Value callback_error = Value::nil(location);
+  GCRoot callback_value_root(vm.heap, &callback_value);
+  GCRoot callback_error_root(vm.heap, &callback_error);
+  std::size_t segment_start = 0;
+  std::size_t offset = 0;
+  while (offset < text.size()) {
+    const utf8::Decoded decoded = utf8::decode(text, offset);
+    if (!decoded.valid) {
+      offset += decoded.length;
+      continue;
+    }
+    std::array<Value, 1> call_args{Value::from_char(decoded.codepoint, location)};
+    const Result status =
+        invoke_array_callback(vm, args[1].closure, call_args, location, work_symbol, callback_value,
+                              callback_error, diagnostics, emissions);
+    if (status.is_interrupt()) {
+      emissions.clear();
+      emissions.push_back(callback_error);
+      return status;
+    }
+    if (status.is_exit()) {
+      emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+      return status;
+    }
+    if (is_truthy_value(callback_value)) {
+      const Result appended = append_split_segment(
+          vm, results, text.substr(segment_start, offset - segment_start), location, emissions);
+      if (!appended.is_normal()) {
+        return appended;
+      }
+      segment_start = offset + decoded.length;
+    }
+    offset += decoded.length;
+  }
+  const Result appended =
+      append_split_segment(vm, results, text.substr(segment_start), location, emissions);
+  if (!appended.is_normal()) {
+    return appended;
+  }
+  const Result emitted = emit_new_array(vm, results, location, emissions);
+  if (!emitted.is_normal()) {
+    return emitted;
+  }
+  emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
+  return Result::normal();
+}
+
+Result join_function(VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                     SourceLocation location) {
+  if (args.size() != 2) {
+    return emit_error(vm, emissions, "join expects two arguments", location);
+  }
+  if (!array_argument(args[0])) {
+    return emit_error(vm, emissions, "join expects an array of strings", location);
+  }
+  const Array* array = args[0].array;
+  for (const Value& element : array->elements()) {
+    if (!element.is_string() || element.string == nullptr) {
+      return emit_error(vm, emissions, "join expects an array of strings", location);
+    }
+  }
+  if (!args[1].is_string() || args[1].string == nullptr) {
+    return emit_error(vm, emissions, "join expects a string", location);
+  }
+  GCRoot input_root(vm.heap, args[0]);
+  GCRoot separator_root(vm.heap, args[1]);
+  const std::string_view separator = args[1].string->view();
+  const std::size_t count = array->length;
+  const std::size_t max_size = std::numeric_limits<std::size_t>::max();
+  std::size_t total = 0;
+  for (const Value& element : array->elements()) {
+    const std::size_t length = element.string->view().size();
+    if (length > max_size - total) {
+      return emit_error(vm, emissions, "string size overflow", location);
+    }
+    total += length;
+  }
+  if (count > 1) {
+    const std::size_t separator_length = separator.size();
+    const std::size_t separator_count = count - 1;
+    if (separator_length > 0 && separator_count > (max_size - total) / separator_length) {
+      return emit_error(vm, emissions, "string size overflow", location);
+    }
+    total += separator_length * separator_count;
+  }
+  std::string out;
+  if (total > out.max_size()) {
+    return emit_error(vm, emissions, "string size overflow", location);
+  }
+  out.reserve(total);
+  for (std::size_t i = 0; i < count; ++i) {
+    if (i > 0) {
+      out.append(separator);
+    }
+    out.append(array->elements()[i].string->view());
+  }
+  emissions.push_back(allocate_utf8_string(vm, out, location));
   return Result::normal();
 }
 
@@ -2212,6 +2697,62 @@ void register_functions(VM& vm) {
   (void)vm.define_function("falsy", make_function(1, 1, falsy_function));
   (void)vm.define_function("id", make_function(1, 1, id_function));
   (void)vm.define_function("len", make_function(1, 1, len_function));
+  (void)vm.define_function("trim", make_trim_function("trim", true, true));
+  (void)vm.define_function("ltrim", make_trim_function("ltrim", true, false));
+  (void)vm.define_function("rtrim", make_trim_function("rtrim", false, true));
+  (void)vm.define_function("isspace",
+                           make_character_predicate_function("isspace", [](char32_t codepoint) {
+                             return unicode::is_white_space(codepoint);
+                           }));
+  (void)vm.define_function("isupper",
+                           make_character_predicate_function("isupper", [](char32_t codepoint) {
+                             return unicode::is_upper(codepoint);
+                           }));
+  (void)vm.define_function("islower",
+                           make_character_predicate_function("islower", [](char32_t codepoint) {
+                             return unicode::is_lower(codepoint);
+                           }));
+  (void)vm.define_function("isalpha",
+                           make_character_predicate_function("isalpha", [](char32_t codepoint) {
+                             return unicode::is_alpha(codepoint);
+                           }));
+  (void)vm.define_function("isalnum",
+                           make_character_predicate_function("isalnum", [](char32_t codepoint) {
+                             return unicode::is_alnum(codepoint);
+                           }));
+  (void)vm.define_function("isascii",
+                           make_character_predicate_function(
+                               "isascii", [](char32_t codepoint) { return codepoint <= 0x7Fu; }));
+  (void)vm.define_function("isdecimal",
+                           make_character_predicate_function("isdecimal", [](char32_t codepoint) {
+                             return unicode::is_decimal(codepoint);
+                           }));
+  (void)vm.define_function("isdigit",
+                           make_character_predicate_function("isdigit", [](char32_t codepoint) {
+                             return unicode::is_digit(codepoint);
+                           }));
+  (void)vm.define_function("isnumeric",
+                           make_character_predicate_function("isnumeric", [](char32_t codepoint) {
+                             return unicode::is_numeric(codepoint);
+                           }));
+  (void)vm.define_function("toupper", make_case_map_function("toupper", [](char32_t codepoint) {
+                             return unicode::to_upper(codepoint);
+                           }));
+  (void)vm.define_function("tolower", make_case_map_function("tolower", [](char32_t codepoint) {
+                             return unicode::to_lower(codepoint);
+                           }));
+  (void)vm.define_function("lines", make_function(1, 1, lines_function));
+  (void)vm.define_function("words", make_function(1, 1, words_function));
+  (void)vm.define_function("split", make_function(2, 2, split_function));
+  const SymbolId split_by_symbol = vm.intern("split_by");
+  (void)vm.define_function(
+      "split_by",
+      make_function(2, 2,
+                    [split_by_symbol](VM& vm, std::span<Value> args, std::vector<Value>& emissions,
+                                      SourceLocation location) -> Result {
+                      return split_by_function(vm, args, emissions, location, split_by_symbol);
+                    }));
+  (void)vm.define_function("join", make_function(2, 2, join_function));
   const SymbolId call_symbol = vm.intern("call");
   (void)vm.define_function(
       "call",

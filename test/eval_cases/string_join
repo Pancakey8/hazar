@@ -1,0 +1,14 @@
+::
+emit join(array(), ",")
+emit join(array("only"), ",")
+emit join(array("a", "b", "c"), ",")
+emit join(array("a", "b"), "")
+emit join(array("a", "b"), "--")
+emit join(array("é", "中", "😀"), "|")
+emit join(array("", ""), ",")
+emit join(array("a"), "--")
+let a = array("x", "y")
+let joined = join(a, "+")
+emit joined
+emit a
+::

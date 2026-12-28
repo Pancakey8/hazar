@@ -1,0 +1,51 @@
+\error("trim expects a string")
+" "
+\error("trim expects a string or array of characters")
+" "
+\error("trim expects a string or array of characters")
+" "
+\error("ltrim expects a string")
+" "
+\error("rtrim expects a string")
+" "
+\error("isspace expects a character or string")
+" "
+\error("isupper expects a character or string")
+" "
+\error("islower expects a character or string")
+" "
+\error("isalpha expects a character or string")
+" "
+\error("isalnum expects a character or string")
+" "
+\error("isascii expects a character or string")
+" "
+\error("isdecimal expects a character or string")
+" "
+\error("isdigit expects a character or string")
+" "
+\error("isnumeric expects a character or string")
+" "
+\error("toupper expects a character or string")
+" "
+\error("tolower expects a character or string")
+" "
+\error("lines expects a string")
+" "
+\error("words expects a string")
+" "
+\error("split expects a string")
+" "
+\error("split expects a non-empty separator")
+" "
+\error("split expects a character or string")
+" "
+\error("split_by expects a string")
+" "
+\error("split_by expects a closure")
+" "
+\error("join expects an array of strings")
+" "
+\error("join expects an array of strings")
+" "
+\error("join expects a string")

@@ -1,0 +1,6 @@
+\array("", "b")
+\array("", "", "")
+\warn("w")
+\warn("w")
+\warn("too many arguments")
+\warn("too many arguments")

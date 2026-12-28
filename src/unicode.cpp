@@ -147,9 +147,10 @@ bool is_digit(char32_t codepoint) {
     return false;
   }
 #ifdef HAZAR_USE_ICU
-  return u_getIntPropertyValue(static_cast<UChar32>(codepoint), UCHAR_NUMERIC_TYPE) == U_NT_DIGIT;
+  const int32_t type = u_getIntPropertyValue(static_cast<UChar32>(codepoint), UCHAR_NUMERIC_TYPE);
+  return type == U_NT_DECIMAL || type == U_NT_DIGIT;
 #else
-  return in_ranges(tables::digit, codepoint);
+  return in_ranges(tables::decimal, codepoint) || in_ranges(tables::digit, codepoint);
 #endif
 }
 
@@ -158,9 +159,11 @@ bool is_numeric(char32_t codepoint) {
     return false;
   }
 #ifdef HAZAR_USE_ICU
-  return u_getIntPropertyValue(static_cast<UChar32>(codepoint), UCHAR_NUMERIC_TYPE) == U_NT_NUMERIC;
+  const int32_t type = u_getIntPropertyValue(static_cast<UChar32>(codepoint), UCHAR_NUMERIC_TYPE);
+  return type == U_NT_DECIMAL || type == U_NT_DIGIT || type == U_NT_NUMERIC;
 #else
-  return in_ranges(tables::numeric, codepoint);
+  return in_ranges(tables::decimal, codepoint) || in_ranges(tables::digit, codepoint) ||
+         in_ranges(tables::numeric, codepoint);
 #endif
 }
 

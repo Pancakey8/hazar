@@ -1,0 +1,22 @@
+::
+emit isalpha("a€b")
+emit isalpha("abc")
+emit isspace("€")
+emit isupper("€A")
+emit toupper("a€bÃ©")
+emit tolower("A€BÃ‰")
+emit len(toupper("a€bÃ©"))
+emit split_by("a€b", |c| { eq(c, 'a') })
+emit lines("a€b\nc")
+emit words("a€b c")
+emit split("a€b€c", "€")
+emit trim(" € ")
+emit join(array("a€", "b"), "ÿ")
+emit split_by("a€b", |c| { true })
+let calls = 0
+emit split_by("a€b", |c| {
+  calls = add(calls, 1)
+  false
+})
+emit calls
+::

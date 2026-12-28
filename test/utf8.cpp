@@ -129,11 +129,16 @@ void test_unicode_properties() {
   check(hazar::unicode::is_alpha(0x03B1u) && !hazar::unicode::is_alpha(U'1'), "alpha predicate");
   check(hazar::unicode::is_alnum(U'5') && !hazar::unicode::is_alnum(U'!'), "alnum predicate");
   check(hazar::unicode::is_decimal(U'5'), "ascii decimal");
-  check(!hazar::unicode::is_digit(U'5'), "ascii decimal not digit property");
+  check(hazar::unicode::is_digit(U'5'), "ascii decimal is digit");
+  check(hazar::unicode::is_numeric(U'5'), "ascii decimal is numeric");
   check(hazar::unicode::is_digit(0x00B2u) && !hazar::unicode::is_decimal(0x00B2u),
         "superscript digit property");
   check(hazar::unicode::is_numeric(0x2160u) && !hazar::unicode::is_decimal(0x2160u),
         "roman numeral numeric property");
+  check(!hazar::unicode::is_digit(0x2160u), "roman numeral not digit");
+  check(hazar::unicode::is_decimal(0x0660u), "arabic-indic decimal digit");
+  check(!hazar::unicode::is_digit(0x00BDu) && hazar::unicode::is_numeric(0x00BDu),
+        "fraction numeric not digit");
   check(hazar::unicode::to_upper(U'a') == U'A', "ascii upper mapping");
   check(hazar::unicode::to_upper(0x00E9u) == 0x00C9u, "latin upper mapping");
   check(hazar::unicode::to_lower(U'A') == U'a', "ascii lower mapping");

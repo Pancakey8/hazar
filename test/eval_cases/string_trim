@@ -1,0 +1,20 @@
+::
+emit trim("  hello\t\n")
+emit ltrim("  hello  ")
+emit rtrim("  hello  ")
+emit trim("\u(A0)hi\u(2003)")
+emit trim("  hi  ", " ")
+emit trim("xxhixx", array('x'))
+emit trim("xyhixy", "xy")
+emit trim("  hello  ", "")
+emit trim("  hello  ", array())
+emit trim("   ")
+emit trim("  é  ", " ")
+emit trim("😀x😀", array('😀'))
+emit ltrim("--hi--", "-")
+emit rtrim("--hi--", "-")
+let original = "  a  "
+emit trim(original)
+emit original
+emit len(trim("  é  "))
+::
