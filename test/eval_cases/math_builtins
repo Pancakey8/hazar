@@ -6,6 +6,6 @@ let n = array(min(3, 1, 2), max(3, 1, 2), min(3, 1.5), max(3, 1.5), clamp(5, 0, 
 let r = array(floor(2.7), ceil(2.1), trunc(-2.7), floor(-1.2), ceil(-1.2), trunc(2.7), floor(3), ceil(3), trunc(3), round(2.5), round(-2.5), round(2.25, 1), round(-2.25, 1), round(1234, -2), round(1250, -2), round(-1250, -2), round(7, 3))
 let e = array(pow(2, 10), pow(2, 0), pow(0, 0), pow(2, -1), pow(-2, 3), sqrt(9), cbrt(8), cbrt(-8))
 let t = array(exp(0), log(1), log10(100), log2(8), sin(0), cos(0), tan(0), atan(0), atan2(0, 1), atan2(1, 1))
-let s = array(sum(), sum(1, 2, 3), prod(), prod(2, 3, 4), sum(1, 2.5), prod(2, 2.5))
+let s = array(sum(array()), sum(array(1, 2, 3)), prod(array()), prod(array(2, 3, 4)), sum(array(1, 2.5)), prod(array(2, 2.5)))
 array(m, p, a, n, r, e, t, s)
 ::

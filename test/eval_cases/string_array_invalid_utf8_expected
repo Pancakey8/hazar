@@ -1,0 +1,37 @@
+3
+" "
+"€"
+" "
+"a€b"
+" "
+"b€a"
+" "
+\array("a€", "b")
+" "
+\true
+" "
+\true
+" "
+\error("at expects a valid UTF-8 string")
+" "
+'b'
+" "
+\error("map expects a valid UTF-8 string")
+" "
+\error("filter expects a valid UTF-8 string")
+" "
+\error("fold expects a valid UTF-8 string")
+" "
+\error("forall expects a valid UTF-8 string")
+" "
+\error("exists expects a valid UTF-8 string")
+" "
+\error("find expects a valid UTF-8 string")
+" "
+\error("sorted expects a valid UTF-8 string")
+" "
+\error("uniques expects a valid UTF-8 string")
+" "
+\error("enumerate expects a valid UTF-8 string")
+" "
+\error("array expects a valid UTF-8 string")

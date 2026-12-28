@@ -1,0 +1,31 @@
+\array(2, 1)
+\array(1, 2)
+2
+2
+\array(1, 2)
+6
+0
+0
+\nil
+9
+0
+1
+1
+"ab"
+"AB"
+"ab"
+\array(3, 2, 1)
+\array(1, 2)
+\error("flip expects a closure")
+" "
+\error("curry expects a closure")
+" "
+\error("uncurry expects a closure")
+" "
+\error("uncurry closure expects an array")
+" "
+\error("minarg expects a closure")
+" "
+\error("maxarg expects a closure")
+" "
+\error("arity expects a closure")

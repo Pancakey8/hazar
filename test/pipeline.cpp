@@ -281,15 +281,15 @@ void test_diagnostics() {
   const hazar::pipeline::Result error = hazar::pipeline::run("\\at(1, 0)");
   check_contains(error.html, "backend-diagnostic--error", "error block");
   check_contains(error.html, "role=\"alert\"", "error role");
-  check_contains(error.html, "at expects an array", "error message");
+  check_contains(error.html, "at expects an array, object, or string", "error message");
   bool found_error = false;
   for (const hazar::pipeline::ValueRecord& record : error.values) {
     if (record.constructor == "error") {
       found_error = true;
       check(record.has_source, "error record has source span");
       if (!record.children.empty() && record.children.front() < error.values.size()) {
-        check_equal(error.values[record.children.front()].text, "at expects an array",
-                    "error child text");
+        check_equal(error.values[record.children.front()].text,
+                    "at expects an array, object, or string", "error child text");
       }
     }
   }

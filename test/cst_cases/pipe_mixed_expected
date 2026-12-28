@@ -1,0 +1,3 @@
+DOCUMENT 0..17
+  ERROR 0..16 flags=DIAGNOSTIC text="cannot mix |> and <| without parentheses"
+DIAGNOSTIC ERROR 12..14 "cannot mix |> and <| without parentheses"

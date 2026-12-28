@@ -23,6 +23,6 @@ emit eq(d, e)
 emit d
 emit at(d, 2)
 emit at(d, 3)
-let f = array("x")
+let f = push(array(), "x")
 emit append(f, 1, array(2))
 ::

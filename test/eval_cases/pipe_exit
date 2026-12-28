@@ -1,0 +1,7 @@
+::
+outer: {
+  emit 5 |> call(it, |x| { exit outer })
+  emit 99
+}
+emit 10
+::

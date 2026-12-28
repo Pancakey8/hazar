@@ -1,0 +1,33 @@
+'é'
+'o'
+\nil
+5
+2
+"éll"
+"lo"
+""
+"héllo"
+"abé"
+""
+"中éa"
+""
+\array("aé", "中b")
+\array("ab", "c")
+\array()
+\array(\array(0, 'a'), \array(1, 'é'))
+\array()
+\true
+\true
+\true
+\true
+\false
+\true
+\true
+\true
+\false
+2
+\true
+\true
+0
+3
+\warn("string index out of bounds")

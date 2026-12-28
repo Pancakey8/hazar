@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <sstream>
 #include <system_error>
 #include <type_traits>
 #include <unordered_set>
@@ -533,7 +534,8 @@ Buffer* Heap::allocate_buffer(std::size_t size) {
 Closure* Heap::allocate_closure(std::uint32_t capture_count, std::uint32_t work_capture_count,
                                 std::span<const Value> text, std::uint32_t lower,
                                 std::uint32_t upper, std::span<const SymbolId> parameter_ids,
-                                RestKind rest_kind, SymbolId rest_symbol) {
+                                RestKind rest_kind, SymbolId rest_symbol, ClosureKind kind,
+                                SymbolId target_symbol) {
   maybe_collect();
   void* storage =
       ::operator new(sizeof(Closure) + sizeof(Value) * static_cast<std::size_t>(text.size()));
@@ -548,7 +550,9 @@ Closure* Heap::allocate_closure(std::uint32_t capture_count, std::uint32_t work_
                                        static_cast<std::uint32_t>(parameter_ids.size()),
                                        nullptr,
                                        rest_kind,
-                                       rest_symbol};
+                                       rest_symbol,
+                                       kind,
+                                       target_symbol};
   for (std::size_t i = 0; i < text.size(); ++i) {
     std::construct_at(&result->text()[i], text[i]);
   }
@@ -1010,6 +1014,13 @@ void pretty_print(const std::vector<Value>& values, std::span<const std::string>
   if (!values.empty()) {
     out.put('\n');
   }
+}
+
+std::string pretty_value(const Value& value, std::span<const std::string> symbol_names) {
+  std::ostringstream out;
+  std::unordered_set<const void*> path;
+  write_value(value, symbol_names, out, false, {}, path, 0);
+  return out.str();
 }
 
 }

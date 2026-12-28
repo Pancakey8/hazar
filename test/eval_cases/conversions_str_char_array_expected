@@ -1,0 +1,97 @@
+"hello"
+"a"
+"é"
+""
+"abé"
+"\\nil"
+"\\true"
+"42"
+"1.5"
+"\\sym(foo)"
+"\\bold(1, \"x\")"
+"\\array(1, \"x\")"
+\false
+\false
+\true
+\true
+\true
+\true
+\true
+\true
+'a'
+'é'
+'A'
+'\u(0)'
+'􏿿'
+97
+233
+0
+\array()
+\array('a', 'é')
+\array(1)
+\array(\nil)
+\array(\bold(1))
+\array("a", "b")
+\true
+\closure(0)
+\bold(1)
+\sym(foo)
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float base is only valid for string")
+" "
+\error("float base is only valid for string")
+" "
+\error("float base is only valid for string")
+" "
+\error("float expects a number, string, or nil")
+" "
+\error("float expects a number, string, or nil")
+" "
+\error("float expects a number, string, or nil")
+" "
+\error("char expects a single-character string")
+" "
+\error("char expects a single-character string")
+" "
+\error("char expects a valid Unicode codepoint")
+" "
+\error("char expects a valid Unicode codepoint")
+" "
+\error("char expects a valid Unicode codepoint")
+" "
+\error("char expects a string or integer")
+" "
+\error("char expects a string or integer")
+" "
+\error("char expects a string or integer")
+" "
+\error("ord expects a character")
+" "
+\error("ord expects a character")
+" "
+\error("closure expects a closure")
+" "
+\error("object expects an object")
+" "
+\error("object expects an object")
+" "
+\error("symbol expects a symbol")

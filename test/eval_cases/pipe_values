@@ -1,0 +1,23 @@
+::
+fun k(a, b) { array(a, b) }
+fun r(b) { call(b) }
+fun double(x) { mult(x, 2) }
+fun bump() {
+  throw warn("bump")
+  5
+}
+emit 5 |> add(it, 3)
+emit 5 |> add(it, 3) |> double(it)
+emit double(it) <| add(it, 3) <| 5
+emit bump() |> add(it, 1) |> add(it, 2)
+emit 5 |> k(it) { add(it, 1) }
+emit 5 |> r { add(it, 1) }
+emit (2 |> add(it, 1)) |> add(it, 10)
+let base = 10
+emit 5 |> add(it, base)
+let a = array(1)
+emit 2 |> push(a, it)
+emit a
+emit 5 |> call(it, |it| { add(it, 100) })
+emit array(1, 2) |> map(it, fn(@double))
+::

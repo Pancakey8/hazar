@@ -1,0 +1,35 @@
+::
+fun add3(a, b, c) { add(add(a, b), c) }
+let f = fn(@add3)
+emit call(1, 2, 3, f)
+emit call(1, 2, 3, f)
+emit call(f, fn(@arity))
+let opt = |a, b?| { array(a, b) }
+emit call(opt, fn(@arity))
+fun optfun(a, b?) { array(a, b) }
+let of = fn(@optfun)
+emit call(of, fn(@arity))
+emit call(1, 2, of)
+fun restfun(a, ..xs) { xs }
+let rf = fn(@restfun)
+emit call(rf, fn(@maxarg))
+emit call(1, 2, 3, rf)
+fun make(x) {
+  fun inner(y) { add(x, y) }
+  fn(@inner)
+}
+let inc = make(10)
+emit call(5, inc)
+let n = fn(@add)
+emit minarg(n)
+emit maxarg(n)
+emit call(2, 3, n)
+::
+\fn(1)
+\fn(@missing)
+\fn(@do)
+\fn(@thread)
+\fn(@bold)
+\fn(@defun)
+\fn(@argblock)
+\fn(@array)

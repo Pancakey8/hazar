@@ -102,6 +102,9 @@ struct VM {
   std::optional<SymbolId> at_symbol;
   std::optional<SymbolId> quote_symbol;
   std::optional<SymbolId> unquote_symbol;
+  std::optional<SymbolId> thread_symbol;
+  std::optional<SymbolId> rthread_symbol;
+  std::optional<SymbolId> it_symbol;
 
   explicit VM(std::string source);
 

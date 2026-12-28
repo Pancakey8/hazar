@@ -1,0 +1,12 @@
+\thread(\add(1, 2), \f(\sym(it)))
+" "
+\thread(\sym(x), \or(\f(\sym(it)), \sym(y)))
+" "
+\thread(\and(\sym(x), \sym(y)), \f(\sym(it)))
+" "
+\rthread(\thread(\sym(x), \f(\sym(it))), \sym(y))
+" "
+\thread(\not(\sym(x)), \f(\sym(it)))
+" "
+\thread(\at(\at(\sym(obj), \sym(field)), 0), \f(\sym(it)))
+" \"a |> b <| c\""

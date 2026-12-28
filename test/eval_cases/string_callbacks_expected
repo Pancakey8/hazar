@@ -1,0 +1,32 @@
+"ABC"
+""
+"ab"
+""
+"abc"
+"abc"
+99
+\nil
+'a'
+\true
+\true
+\false
+\true
+\false
+2
+\true
+\nil
+\false
+\nil
+\false
+"abc"
+"abé"
+""
+"a"
+"abc"
+"cba"
+"abé"
+""
+"abé"
+\array("a", "b", "")
+"a,b"
+\warn("fold on empty string")

@@ -1,0 +1,51 @@
+3.0
+-3.0
+3.5
+0.0
+42.0
+42.5
+-42.5
+150.0
+-0.015
+0.5
+5.0
+16.5
+1.5
+511.875
+482.0
+35.0
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float expects a valid number string")
+" "
+\error("float conversion out of range")
+" "
+0.0
+" "
+\error("float base is only valid for string")
+" "
+\error("float base is only valid for string")
+" "
+\error("float base is only valid for string")
+" "
+\error("float expects a number, string, or nil")
+" "
+\error("float expects a number, string, or nil")
+" "
+\error("float expects a number, string, or nil")

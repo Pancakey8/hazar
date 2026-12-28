@@ -170,6 +170,14 @@ enum class RestKind : std::uint8_t {
   UNNAMED,
 };
 
+enum class ClosureKind : std::uint8_t {
+  LEXICAL,
+  NATIVE_REF,
+  FLIP,
+  UNCURRY,
+  CURRY,
+};
+
 struct alignas(Value) Closure {
   GCHeader header;
   std::uint32_t capture_count;
@@ -183,6 +191,8 @@ struct alignas(Value) Closure {
   Buffer* param_buffer;
   RestKind rest_kind;
   SymbolId rest_symbol;
+  ClosureKind kind;
+  SymbolId target_symbol;
 
   std::span<Value> text();
   std::span<const Value> text() const;
@@ -217,7 +227,8 @@ public:
   Closure* allocate_closure(std::uint32_t capture_count, std::uint32_t work_capture_count,
                             std::span<const Value> text, std::uint32_t lower = 0,
                             std::uint32_t upper = 0, std::span<const SymbolId> parameter_ids = {},
-                            RestKind rest_kind = RestKind::NONE, SymbolId rest_symbol = 0);
+                            RestKind rest_kind = RestKind::NONE, SymbolId rest_symbol = 0,
+                            ClosureKind kind = ClosureKind::LEXICAL, SymbolId target_symbol = 0);
   Array* allocate_array(std::size_t capacity = 0);
   void array_reserve(Array& array, std::size_t minimum_capacity);
   std::size_t live_allocations() const;
@@ -298,5 +309,6 @@ ValueOrder compare_values(const Value& left, const Value& right);
 
 void pretty_print(const std::vector<Value>& values, std::span<const std::string> symbol_names,
                   std::ostream& out, bool show_locations = false, std::string_view source = {});
+std::string pretty_value(const Value& value, std::span<const std::string> symbol_names);
 
 }

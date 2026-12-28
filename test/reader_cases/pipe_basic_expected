@@ -1,0 +1,13 @@
+\thread(\sym(x), \f(\sym(it)))
+" "
+\thread(\sym(x), \g(3, \sym(it)))
+" "
+\thread(\sym(x), \h(\sym(it), \sym(it)))
+" "
+\thread(\sym(x), \k(\sym(it), \block()))
+" "
+\thread(\sym(x), \r(\block(\sym(it))))
+" "
+\thread(\sym(x), \f(\sym(it)), \g(\sym(it)))
+" "
+\rthread(\f(\sym(it)), \g(\sym(it)), \sym(x))

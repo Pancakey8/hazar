@@ -1,0 +1,7 @@
+\x |> f(it)
+\x |> g(3, it)
+\x |> h(it, it)
+\x |> k(it) {}
+\x |> r { it }
+\x |> f(it) |> g(it)
+\f(it) <| g(it) <| x

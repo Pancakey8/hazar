@@ -1,0 +1,6 @@
+DOCUMENT 0..12
+  EXPRESSION_ESCAPE 0..11 text="\\"
+    PIPE_EXPRESSION 1..11 name="|>" text="|>"
+      VARIABLE_EXPRESSION 1..2 name="x" text="x"
+      CALL_EXPRESSION 6..11 name="f" text="f"
+        VARIABLE_EXPRESSION 8..10 name="it" text="it"

@@ -63,6 +63,8 @@ struct DraftNode {
   NodeKind kind = NodeKind::DOCUMENT;
   std::size_t start = 0;
   std::size_t end = 0;
+  std::size_t operator_start = 0;
+  std::size_t operator_end = 0;
   std::string name;
   std::string text;
   std::uint32_t flags = 0;
@@ -145,6 +147,9 @@ struct CursorState {
 struct Failure {
   std::string message;
   std::size_t position = 0;
+  bool has_span = false;
+  std::size_t span_start = 0;
+  std::size_t span_end = 0;
 };
 
 struct StatementStart {
@@ -213,6 +218,7 @@ public:
   Span make_span(std::size_t start, std::size_t end) const;
 
   void fail(std::string message);
+  void fail_at(std::string message, std::size_t start, std::size_t end);
   bool failed() const { return failure.has_value(); }
   void clear_failure() { failure.reset(); }
 
@@ -289,7 +295,8 @@ public:
   bool scan_quoted_literal(char quote, bool single, std::string& value, std::string& error);
 
   bool parse_statement_block(VM& vm, const StatementStart& start, std::uint32_t& node);
-  void recover_statement(VM& vm, std::size_t start, std::string_view fallback_message);
+  void recover_statement(VM& vm, std::size_t start, std::size_t diagnostic_start,
+                         std::size_t diagnostic_end, std::string_view fallback_message);
 
   bool parse_wrap_content(VM& vm, std::string_view closing, std::vector<std::uint32_t>& nodes,
                           std::vector<Value>& values, std::vector<Value>& warnings);
@@ -494,6 +501,8 @@ const char* node_kind_name(NodeKind kind) {
     return "ADDITIVE_EXPRESSION";
   case NodeKind::MULTIPLICATIVE_EXPRESSION:
     return "MULTIPLICATIVE_EXPRESSION";
+  case NodeKind::PIPE_EXPRESSION:
+    return "PIPE_EXPRESSION";
   case NodeKind::TRAILING_BODY:
     return "TRAILING_BODY";
   case NodeKind::MATCH_EXPRESSION:
@@ -756,6 +765,27 @@ void Parser::fail(std::string message) {
   if (position > failure->position) {
     failure->message = std::move(message);
     failure->position = position;
+    failure->has_span = false;
+  }
+}
+
+void Parser::fail_at(std::string message, std::size_t start, std::size_t end) {
+  if (!failure) {
+    Failure next;
+    next.message = std::move(message);
+    next.position = position;
+    next.has_span = true;
+    next.span_start = start;
+    next.span_end = end;
+    failure = std::move(next);
+    return;
+  }
+  if (position >= failure->position) {
+    failure->message = std::move(message);
+    failure->position = position;
+    failure->has_span = true;
+    failure->span_start = start;
+    failure->span_end = end;
   }
 }
 
@@ -1176,7 +1206,8 @@ void Parser::handle_backslash_content(VM& vm, bool capture_values,
   nodes.push_back(node);
 }
 
-void Parser::recover_statement(VM& vm, std::size_t start, std::string_view message) {
+void Parser::recover_statement(VM& vm, std::size_t start, std::size_t diagnostic_start,
+                               std::size_t diagnostic_end, std::string_view message) {
   (void)vm;
   while (!at_end()) {
     if (beginning_of_line && marker_length()) {
@@ -1200,7 +1231,7 @@ void Parser::recover_statement(VM& vm, std::size_t start, std::string_view messa
   }
   const std::size_t end = position;
   add_node(NodeKind::ERROR, start, end, {}, message, flags::DIAGNOSTIC);
-  add_diagnostic(start, end, DiagnosticSeverity::ERROR, message);
+  add_diagnostic(diagnostic_start, diagnostic_end, DiagnosticSeverity::ERROR, message);
 }
 
 bool Parser::parse_statement_block(VM& vm, const StatementStart& start, std::uint32_t& node) {
@@ -1254,13 +1285,18 @@ bool Parser::parse_statement_block(VM& vm, const StatementStart& start, std::uin
     }
     const std::string message = failure ? failure->message : std::string("invalid statement");
     const std::size_t failure_position = failure ? failure->position : statement_start_pos;
+    const bool has_failure_span = failure && failure->has_span;
+    const std::size_t failure_span_start = has_failure_span ? failure->span_start : 0;
+    const std::size_t failure_span_end = has_failure_span ? failure->span_end : 0;
     clear_failure();
     if (failure_position > position) {
       const std::size_t target = std::min(failure_position, source.size());
       advance(target - position);
     }
     const std::size_t error_start = statement_start_pos;
-    recover_statement(vm, error_start, message);
+    const std::size_t diagnostic_start = has_failure_span ? failure_span_start : error_start;
+    const std::size_t diagnostic_end = has_failure_span ? failure_span_end : position;
+    recover_statement(vm, error_start, diagnostic_start, diagnostic_end, message);
     children.push_back(static_cast<std::uint32_t>(drafts.size() - 1));
   }
   if (!closed) {
@@ -1939,6 +1975,9 @@ bool Parser::parse_backslash(VM& vm, bool capture_values, std::uint32_t& node,
   }
   const std::string message = failure ? failure->message : std::string("invalid expression");
   const std::size_t failure_position = failure ? failure->position : start + 1;
+  const bool has_failure_span = failure && failure->has_span;
+  const std::size_t failure_span_start = has_failure_span ? failure->span_start : 0;
+  const std::size_t failure_span_end = has_failure_span ? failure->span_end : 0;
   clear_failure();
   diagnostics.resize(diagnostics_snapshot);
   restore_state(saved);
@@ -1948,7 +1987,9 @@ bool Parser::parse_backslash(VM& vm, bool capture_values, std::uint32_t& node,
   } else if (!at_end()) {
     advance(1);
   }
-  add_diagnostic(start, position, DiagnosticSeverity::ERROR, message);
+  add_diagnostic(has_failure_span ? failure_span_start : start,
+                 has_failure_span ? failure_span_end : position, DiagnosticSeverity::ERROR,
+                 message);
   node = add_node(NodeKind::ERROR, start, position, {}, message, flags::DIAGNOSTIC);
   if (capture_values && values != nullptr) {
     const SourceLocation location = make_location(start, position);
@@ -2716,6 +2757,8 @@ bool Parser::parse_expression_impl(VM& vm, std::uint32_t& node, Value* out,
     std::string_view operation;
     std::string ctor_name;
     NodeKind binary_kind = NodeKind::ADDITIVE_EXPRESSION;
+    std::size_t operator_start = 0;
+    std::size_t operator_end = 0;
     if (!at_end() && (peek() == ' ' || peek() == '\t')) {
       skip_ws();
       auto match_word = [&](std::string_view word, int precedence, std::string_view ctor,
@@ -2751,7 +2794,9 @@ bool Parser::parse_expression_impl(VM& vm, std::uint32_t& node, Value* out,
         if (!remaining().starts_with(token)) {
           return false;
         }
+        operator_start = position;
         advance(token.size());
+        operator_end = position;
         skip_ws();
         left_binding = precedence;
         operation = token;
@@ -2763,6 +2808,8 @@ bool Parser::parse_expression_impl(VM& vm, std::uint32_t& node, Value* out,
           match_symbol(">=", 4, "greater_eq", NodeKind::COMPARISON_EXPRESSION) ||
           match_symbol("==", 3, "eq", NodeKind::EQUALITY_EXPRESSION) ||
           match_symbol("!=", 3, "neq", NodeKind::EQUALITY_EXPRESSION) ||
+          match_symbol("|>", 0, "thread", NodeKind::PIPE_EXPRESSION) ||
+          match_symbol("<|", 0, "rthread", NodeKind::PIPE_EXPRESSION) ||
           match_symbol("<", 4, "less", NodeKind::COMPARISON_EXPRESSION) ||
           match_symbol(">", 4, "greater", NodeKind::COMPARISON_EXPRESSION) ||
           match_symbol("+", 5, "add", NodeKind::ADDITIVE_EXPRESSION) ||
@@ -2788,18 +2835,43 @@ bool Parser::parse_expression_impl(VM& vm, std::uint32_t& node, Value* out,
     GCRoot right_value_root(vm.heap, &right_value);
     std::vector<Value> right_warnings;
     GCRoot right_warnings_root(vm.heap, &right_warnings);
+    const int right_precedence = operation == "<|" ? left_binding : left_binding + 1;
     if (!parse_expression_impl(vm, right_node, out != nullptr ? &right_value : nullptr,
                                out != nullptr ? &right_warnings : nullptr, allow_trailing_body,
-                               left_binding + 1, stop_at_closing) ||
+                               right_precedence, stop_at_closing) ||
         right_node == 0) {
       if (!failure) {
         fail("operator: expected an expression");
       }
       return false;
     }
+    if (binary_kind == NodeKind::PIPE_EXPRESSION) {
+      auto pipe_operator = [&](std::uint32_t id) -> std::string_view {
+        if (id == 0 || id >= drafts.size() || drafts[id].kind != NodeKind::PIPE_EXPRESSION) {
+          return {};
+        }
+        return drafts[id].text;
+      };
+      const std::string_view left_operator = pipe_operator(current_node);
+      if (!left_operator.empty() && left_operator != operation) {
+        fail_at("cannot mix |> and <| without parentheses", operator_start, operator_end);
+        return false;
+      }
+      const std::string_view right_operator = pipe_operator(right_node);
+      if (!right_operator.empty() && right_operator != operation) {
+        fail_at("cannot mix |> and <| without parentheses", drafts[right_node].operator_start,
+                drafts[right_node].operator_end);
+        return false;
+      }
+    }
     const SourceLocation location = make_location(start, position);
-    current_node =
+    const std::uint32_t pipe_node =
         add_node(binary_kind, start, position, operation, operation, 0, {current_node, right_node});
+    if (binary_kind == NodeKind::PIPE_EXPRESSION) {
+      drafts[pipe_node].operator_start = operator_start;
+      drafts[pipe_node].operator_end = operator_end;
+    }
+    current_node = pipe_node;
     if (out != nullptr) {
       const std::array<Value, 2> fields{current_value, right_value};
       current_value = make_ctor_value(vm, ctor_name, fields, location);
@@ -2861,6 +2933,9 @@ bool Parser::parse_quote_expression(VM& vm, std::uint32_t& node, Value* out,
       }
       const std::string message = failure ? failure->message : std::string("invalid statement");
       const std::size_t failure_position = failure ? failure->position : statement_start_pos;
+      const bool has_failure_span = failure && failure->has_span;
+      const std::size_t failure_span_start = has_failure_span ? failure->span_start : 0;
+      const std::size_t failure_span_end = has_failure_span ? failure->span_end : 0;
       clear_failure();
       std::size_t target =
           std::min(std::max(failure_position, statement_start_pos + 1), source.size());
@@ -2871,7 +2946,9 @@ bool Parser::parse_quote_expression(VM& vm, std::uint32_t& node, Value* out,
              !(beginning_of_line && marker_length())) {
         advance(1);
       }
-      add_diagnostic(statement_start_pos, position, DiagnosticSeverity::ERROR, message);
+      add_diagnostic(has_failure_span ? failure_span_start : statement_start_pos,
+                     has_failure_span ? failure_span_end : position, DiagnosticSeverity::ERROR,
+                     message);
       const std::uint32_t error_node =
           add_node(NodeKind::ERROR, statement_start_pos, position, {}, message, flags::DIAGNOSTIC);
       child_nodes.push_back(error_node);
@@ -3171,7 +3248,8 @@ bool Parser::parse_primary_expression(VM& vm, std::uint32_t& node, Value* out,
   }
   bool has_body = false;
   std::uint32_t trailing_node = 0;
-  if (allow_trailing_body && !at_end() && (peek() == '{' || peek() == '|')) {
+  if (allow_trailing_body && !at_end() &&
+      (peek() == '{' || (peek() == '|' && !remaining().starts_with("|>")))) {
     has_body = true;
     std::uint32_t body_node = 0;
     std::vector<Value> statement_values;
@@ -4130,6 +4208,9 @@ bool Parser::parse_body(VM& vm, std::uint32_t& node, std::vector<Value>* stateme
     }
     const std::string message = failure ? failure->message : std::string("invalid statement");
     const std::size_t failure_position = failure ? failure->position : statement_start_pos;
+    const bool has_failure_span = failure && failure->has_span;
+    const std::size_t failure_span_start = has_failure_span ? failure->span_start : 0;
+    const std::size_t failure_span_end = has_failure_span ? failure->span_end : 0;
     clear_failure();
     std::size_t target =
         std::min(std::max(failure_position, statement_start_pos + 1), source.size());
@@ -4141,7 +4222,9 @@ bool Parser::parse_body(VM& vm, std::uint32_t& node, std::vector<Value>* stateme
       advance(1);
     }
     const std::size_t error_start = statement_start_pos;
-    add_diagnostic(error_start, position, DiagnosticSeverity::ERROR, message);
+    add_diagnostic(has_failure_span ? failure_span_start : error_start,
+                   has_failure_span ? failure_span_end : position, DiagnosticSeverity::ERROR,
+                   message);
     const std::uint32_t error_node =
         add_node(NodeKind::ERROR, error_start, position, {}, message, flags::DIAGNOSTIC);
     children.push_back(error_node);
@@ -5104,6 +5187,9 @@ struct Lowerer {
     case NodeKind::MULTIPLICATIVE_EXPRESSION:
       lower_operator_expression(id, emissions);
       return;
+    case NodeKind::PIPE_EXPRESSION:
+      lower_pipe_expression(id, emissions);
+      return;
     case NodeKind::MEMBER_EXPRESSION:
       lower_member_expression(id, emissions);
       return;
@@ -5202,6 +5288,62 @@ struct Lowerer {
     const std::string_view name = cst.name_of(n);
     emissions.push_back(
         make_ctor(name, std::span<const Value>(args.data(), args.size()), make_location(n)));
+    emissions.insert(emissions.end(), warnings.begin(), warnings.end());
+  }
+
+  void lower_pipe_expression(NodeId id, std::vector<Value>& emissions) {
+    GCRoot emissions_root(vm.heap, &emissions);
+    const Node& n = node(id);
+    std::string_view op = cst.text_of(n);
+    if (op.empty())
+      op = cst.name_of(n);
+    std::vector<NodeId> fields;
+    auto collect_forward = [&](auto&& self, NodeId node_id) -> void {
+      const Node& current = node(node_id);
+      const auto kids = children(current);
+      if (current.kind == NodeKind::PIPE_EXPRESSION && kids.size() == 2 &&
+          cst.text_of(current) == op) {
+        self(self, kids[0]);
+        fields.push_back(kids[1]);
+      } else {
+        fields.push_back(node_id);
+      }
+    };
+    auto collect_reverse = [&](auto&& self, NodeId node_id) -> void {
+      const Node& current = node(node_id);
+      const auto kids = children(current);
+      if (current.kind == NodeKind::PIPE_EXPRESSION && kids.size() == 2 &&
+          cst.text_of(current) == op) {
+        fields.push_back(kids[0]);
+        self(self, kids[1]);
+      } else {
+        fields.push_back(node_id);
+      }
+    };
+    if (op == "<|") {
+      collect_reverse(collect_reverse, id);
+    } else {
+      collect_forward(collect_forward, id);
+    }
+    std::vector<Value> args;
+    std::vector<Value> warnings;
+    GCRoot args_root(vm.heap, &args);
+    GCRoot warnings_root(vm.heap, &warnings);
+    for (NodeId field_id : fields) {
+      std::vector<Value> expr_values;
+      GCRoot expr_values_root(vm.heap, &expr_values);
+      lower_expression(field_id, expr_values);
+      if (expr_values.empty()) {
+        args.push_back(Value::nil(make_location(node(field_id))));
+      } else {
+        args.push_back(expr_values.front());
+        for (std::size_t i = 1; i < expr_values.size(); ++i)
+          warnings.push_back(expr_values[i]);
+      }
+    }
+    emissions.push_back(make_ctor(op == "<|" ? "rthread" : "thread",
+                                  std::span<const Value>(args.data(), args.size()),
+                                  make_location(n)));
     emissions.insert(emissions.end(), warnings.begin(), warnings.end());
   }
 

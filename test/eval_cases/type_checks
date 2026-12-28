@@ -1,0 +1,22 @@
+::
+let values = array(nil, true, 1, 1.5, "a", 'a', @sym, array(1), bold(1), fn(@add))
+let checked = map(values, |v| {
+  array(is_nil(v), is_bool(v), is_int(v), is_float(v), is_string(v), is_char(v), is_symbol(v), is_array(v), is_object(v), is_closure(v))
+})
+emit checked
+emit is_object(bold(1), @bold)
+emit is_object(bold(1), @array)
+emit is_object(array(1, 2), @array)
+emit is_object(array(1, 2), @bold)
+emit is_object(bold(1), @unknown)
+emit is_char('a')
+emit is_string('a')
+emit is_char("a")
+emit is_string("a")
+emit is_closure(fn(@add))
+emit closure(fn(@add))
+::
+\is_object(bold(1), nil)
+\is_object(bold(1), "bold")
+\is_object(bold(1), 1)
+\is_bold(bold(1))

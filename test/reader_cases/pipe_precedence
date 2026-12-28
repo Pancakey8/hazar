@@ -1,0 +1,7 @@
+\1 + 2 |> f(it)
+\x |> f(it) or y
+\x and y |> f(it)
+\(x |> f(it)) <| y
+\!x |> f(it)
+\obj.field[0] |> f(it)
+"a |> b <| c"

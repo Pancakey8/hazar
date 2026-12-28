@@ -22,6 +22,14 @@
 " "
 \error("atan2 expects numbers")
 " "
-\error("sum expects numbers")
+\error("sum expects an array")
 " "
-\error("prod expects numbers")
+\error("prod expects an array")
+" "
+\error("sum expects an array of numbers")
+" "
+\error("prod expects an array of numbers")
+" "
+\error("sum expects an array")
+" "
+\error("prod expects an array")

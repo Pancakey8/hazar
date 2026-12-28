@@ -15,5 +15,5 @@
 \nil
 \warn("object index out of bounds")
 \warn("object index out of bounds")
-\warn("at expects an array or object")
+\warn("at expects an array, object, or string")
 \warn("unknown object field")

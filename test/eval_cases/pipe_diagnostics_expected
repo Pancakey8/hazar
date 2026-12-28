@@ -1,0 +1,7 @@
+3
+\warn("stage")
+\warn("stage")
+" "
+\error("boom")
+" "
+\array(5)

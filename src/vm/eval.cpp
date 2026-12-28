@@ -1,5 +1,6 @@
 #include <hazar/vm/eval.hpp>
 
+#include <hazar/utf8.hpp>
 #include <hazar/vm.hpp>
 
 #include <algorithm>
@@ -366,6 +367,36 @@ struct TouchScan {
         work_scopes.pop_back();
         return;
       }
+    }
+    if (vm.thread_symbol && symbol == *vm.thread_symbol) {
+      if (fields.empty()) {
+        return;
+      }
+      scan(fields[0], depth, capture_work);
+      if (vm.it_symbol) {
+        for (std::size_t i = 1; i < fields.size(); ++i) {
+          scopes.emplace_back();
+          scopes.back().push_back(*vm.it_symbol);
+          scan(fields[i], depth + 1, capture_work);
+          scopes.pop_back();
+        }
+      }
+      return;
+    }
+    if (vm.rthread_symbol && symbol == *vm.rthread_symbol) {
+      if (fields.empty()) {
+        return;
+      }
+      if (vm.it_symbol && fields.size() > 1) {
+        for (std::size_t i = 0; i + 1 < fields.size(); ++i) {
+          scopes.emplace_back();
+          scopes.back().push_back(*vm.it_symbol);
+          scan(fields[i], depth + 1, capture_work);
+          scopes.pop_back();
+        }
+      }
+      scan(fields.back(), depth, capture_work);
+      return;
     }
     if ((vm.defun_symbol && symbol == *vm.defun_symbol) ||
         (vm.defmacro_symbol && symbol == *vm.defmacro_symbol)) {
@@ -1216,7 +1247,7 @@ Evaluation evaluate_at(VM& vm, const Value& node) {
   }
   GCRoot key_root(vm.heap, key);
   if (receiver.is_nil()) {
-    return finish_at_warning(vm, std::move(diagnostics), "at expects an array or object",
+    return finish_at_warning(vm, std::move(diagnostics), "at expects an array, object, or string",
                              node.source);
   }
   if (receiver.is_array() && receiver.array != nullptr) {
@@ -1230,6 +1261,30 @@ Evaluation evaluate_at(VM& vm, const Value& node) {
                                node.source);
     }
     return finish_at(std::move(diagnostics), array->elements()[static_cast<std::size_t>(index)]);
+  }
+  if (receiver.is_string() && receiver.string != nullptr) {
+    if (!key.is_int()) {
+      return make_error(vm, "at expects an integer index", node.source);
+    }
+    const std::string_view text = receiver.string->view();
+    std::int64_t index = key.integer;
+    const std::size_t count = utf8::codepoint_count(text);
+    if (!resolve_negative_index(index, count)) {
+      return finish_at_warning(vm, std::move(diagnostics), "string index out of bounds",
+                               node.source);
+    }
+    std::size_t offset = 0;
+    std::size_t current_index = 0;
+    const std::size_t target_index = static_cast<std::size_t>(index);
+    while (current_index < target_index) {
+      offset += utf8::decode(text, offset).length;
+      ++current_index;
+    }
+    const utf8::Decoded decoded = utf8::decode(text, offset);
+    if (!decoded.valid) {
+      return make_error(vm, "at expects a valid UTF-8 string", node.source);
+    }
+    return finish_at(std::move(diagnostics), Value::from_char(decoded.codepoint, node.source));
   }
   if (receiver.is_object() && receiver.object != nullptr) {
     Object* object = receiver.object;
@@ -1269,7 +1324,93 @@ Evaluation evaluate_at(VM& vm, const Value& node) {
     }
     return finish_at(std::move(diagnostics), object->fields()[index]);
   }
-  return make_error(vm, "at expects an array", node.source);
+  return make_error(vm, "at expects an array, object, or string", node.source);
+}
+
+Evaluation evaluate_thread(VM& vm, const Value& node, bool reverse) {
+  const std::string_view name = reverse ? "rthread" : "thread";
+  const std::span<Value> fields = node.object->fields();
+  if (fields.empty()) {
+    std::string message(name);
+    message.append(" expects an argument");
+    return make_error(vm, message, node.source);
+  }
+  if (fields.size() == 1) {
+    return evaluate_node(vm, fields[0]);
+  }
+  if (!vm.block_symbol || !vm.it_symbol) {
+    return make_error(vm, "thread is unavailable", node.source);
+  }
+  const Value& initial_node = reverse ? fields.back() : fields[0];
+  Evaluation initial = evaluate_node(vm, initial_node);
+  if (!initial.status.is_normal()) {
+    return initial;
+  }
+  Value current = initial.values.empty() ? Value::nil(initial_node.source) : initial.values.back();
+  GCRoot current_root(vm.heap, &current);
+  std::vector<Value> last_values = std::move(initial.values);
+  std::vector<Value> accumulated = std::move(initial.diagnostics);
+  GCRoot last_values_root(vm.heap, &last_values);
+  GCRoot accumulated_root(vm.heap, &accumulated);
+  const SymbolId call_symbol = vm.intern("call");
+  const std::array<SymbolId, 1> stage_locals{*vm.it_symbol};
+  auto run_stage = [&](const Value& stage) -> std::optional<Evaluation> {
+    const std::array<Value, 1> block_fields{stage};
+    Value block = vm.make_object(*vm.block_symbol, block_fields, stage.source);
+    GCRoot block_root(vm.heap, block);
+    Value closure_value =
+        touch_block(vm, block, stage_locals, 1, 1, stage_locals, RestKind::NONE, 0);
+    GCRoot closure_root(vm.heap, closure_value);
+    if (!closure_value.is_closure() || closure_value.closure == nullptr) {
+      return make_error(vm, "thread could not form a closure", node.source);
+    }
+    std::vector<Value> raw;
+    GCRoot raw_root(vm.heap, &raw);
+    std::array<Value, 1> call_args{current};
+    const Result status = invoke_closure_with_args(vm, closure_value.closure, call_args, raw,
+                                                   node.source, call_symbol);
+    std::vector<Value> stage_values;
+    std::vector<Value> stage_diagnostics;
+    GCRoot stage_values_root(vm.heap, &stage_values);
+    GCRoot stage_diagnostics_root(vm.heap, &stage_diagnostics);
+    split_emissions(vm, raw, stage_values, stage_diagnostics);
+    if (status.is_interrupt()) {
+      Evaluation result;
+      result.status = status;
+      result.error = extract_error(vm, raw, node.source);
+      return result;
+    }
+    if (status.is_exit()) {
+      Evaluation result;
+      result.status = status;
+      result.values = std::move(stage_values);
+      result.diagnostics = std::move(accumulated);
+      result.diagnostics.insert(result.diagnostics.end(), stage_diagnostics.begin(),
+                                stage_diagnostics.end());
+      return result;
+    }
+    accumulated.insert(accumulated.end(), stage_diagnostics.begin(), stage_diagnostics.end());
+    last_values = std::move(stage_values);
+    current = last_values.empty() ? Value::nil(stage.source) : last_values.back();
+    return std::nullopt;
+  };
+  if (reverse) {
+    for (std::size_t i = fields.size() - 1; i > 0; --i) {
+      if (auto early = run_stage(fields[i - 1])) {
+        return *early;
+      }
+    }
+  } else {
+    for (std::size_t i = 1; i < fields.size(); ++i) {
+      if (auto early = run_stage(fields[i])) {
+        return *early;
+      }
+    }
+  }
+  Evaluation result;
+  result.values = std::move(last_values);
+  result.diagnostics = std::move(accumulated);
+  return result;
 }
 
 Evaluation evaluate_node(VM& vm, const Value& value) {
@@ -1418,6 +1559,12 @@ Evaluation evaluate_node(VM& vm, const Value& value) {
   }
   if (vm.label_symbol && symbol == *vm.label_symbol) {
     return evaluate_label(vm, value);
+  }
+  if (vm.thread_symbol && symbol == *vm.thread_symbol) {
+    return evaluate_thread(vm, value, false);
+  }
+  if (vm.rthread_symbol && symbol == *vm.rthread_symbol) {
+    return evaluate_thread(vm, value, true);
   }
   const Function* macro = vm.lookup_function(symbol);
   if (macro != nullptr && macro->is_macro) {
@@ -1729,9 +1876,91 @@ Result invoke_closure_text(VM& vm, Closure* closure, std::vector<Value>& emissio
   return Result::normal();
 }
 
+namespace {
+
+Result closure_error(VM& vm, std::vector<Value>& emissions, std::string_view message,
+                     SourceLocation location) {
+  emissions.clear();
+  emissions.push_back(make_diagnostic(vm, vm.error_symbol, message, location));
+  return Result::interrupt();
+}
+
+Result invoke_closure_dispatch(VM& vm, Closure* closure, std::span<Value> args,
+                               std::vector<Value>& emissions, SourceLocation location,
+                               SymbolId work_symbol) {
+  switch (closure->kind) {
+  case ClosureKind::LEXICAL: {
+    std::optional<SymbolId> rest;
+    if (closure->rest_kind == RestKind::NAMED) {
+      rest = closure->rest_symbol;
+    }
+    return invoke_closure_text(vm, closure, emissions, work_symbol, closure->parameter_ids(), args,
+                               rest);
+  }
+  case ClosureKind::NATIVE_REF: {
+    const auto found = vm.functions.find(closure->target_symbol);
+    if (found == vm.functions.end()) {
+      std::string message = "unknown function: ";
+      message.append(vm.symbol_name(closure->target_symbol));
+      return closure_error(vm, emissions, message, location);
+    }
+    return found->second.invoke(vm, args, emissions, location);
+  }
+  case ClosureKind::FLIP: {
+    const std::span<Value> text = closure->text();
+    if (text.empty() || !text[0].is_closure() || text[0].closure == nullptr) {
+      return closure_error(vm, emissions, "flip target is not a closure", location);
+    }
+    const Value first = args.size() > 0 ? args[0] : Value::nil(location);
+    const Value second = args.size() > 1 ? args[1] : Value::nil(location);
+    std::array<Value, 2> swapped{second, first};
+    return invoke_closure_with_args(vm, text[0].closure, swapped, emissions, location, work_symbol);
+  }
+  case ClosureKind::UNCURRY: {
+    const std::span<Value> text = closure->text();
+    if (text.empty() || !text[0].is_closure() || text[0].closure == nullptr) {
+      return closure_error(vm, emissions, "uncurry target is not a closure", location);
+    }
+    if (args.empty() || !args[0].is_array() || args[0].array == nullptr) {
+      return closure_error(vm, emissions, "uncurry closure expects an array", location);
+    }
+    Array* array = args[0].array;
+    GCRoot array_root(vm.heap, &array->header);
+    std::vector<Value> splat(array->elements().begin(), array->elements().end());
+    GCRoot splat_root(vm.heap, &splat);
+    return invoke_closure_with_args(vm, text[0].closure, splat, emissions, location, work_symbol);
+  }
+  case ClosureKind::CURRY: {
+    const std::span<Value> text = closure->text();
+    if (text.empty() || !text[0].is_closure() || text[0].closure == nullptr) {
+      return closure_error(vm, emissions, "curry target is not a closure", location);
+    }
+    const std::size_t max_count =
+        (std::numeric_limits<std::size_t>::max() - sizeof(Buffer)) / sizeof(Value);
+    if (args.size() > max_count) {
+      return closure_error(vm, emissions, "array size overflow", location);
+    }
+    Array* array = vm.heap.allocate_array(args.size());
+    GCRoot array_root(vm.heap, &array->header);
+    std::span<Value> slots = array->slots();
+    for (std::size_t i = 0; i < args.size(); ++i) {
+      slots[i] = args[i];
+    }
+    array->length = args.size();
+    std::array<Value, 1> packed{Value::from_array(array, location)};
+    return invoke_closure_with_args(vm, text[0].closure, packed, emissions, location, work_symbol);
+  }
+  }
+  return Result::normal();
+}
+
+}
+
 Result invoke_closure(VM& vm, Closure* closure, std::vector<Value>& emissions,
                       SourceLocation location, SymbolId work_symbol) {
-  (void)location;
+  if (closure->kind != ClosureKind::LEXICAL) {
+    return invoke_closure_with_args(vm, closure, {}, emissions, location, work_symbol);
+  }
   return invoke_closure_text(vm, closure, emissions, work_symbol, {}, {});
 }
 
@@ -1753,12 +1982,8 @@ Result invoke_closure_with_args(VM& vm, Closure* closure, std::span<Value> args,
     adjusted.resize(closure->upper);
     diagnostics.push_back(make_diagnostic(vm, vm.warn_symbol, "too many arguments", location));
   }
-  std::optional<SymbolId> rest;
-  if (closure->rest_kind == RestKind::NAMED) {
-    rest = closure->rest_symbol;
-  }
-  const Result status = invoke_closure_text(vm, closure, emissions, work_symbol,
-                                            closure->parameter_ids(), adjusted, rest);
+  const Result status =
+      invoke_closure_dispatch(vm, closure, adjusted, emissions, location, work_symbol);
   if (status.is_normal()) {
     emissions.insert(emissions.end(), diagnostics.begin(), diagnostics.end());
   }

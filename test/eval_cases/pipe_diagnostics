@@ -1,0 +1,12 @@
+::
+let side = array()
+fun mark(x) { push(side, x) x }
+fun boom(x) { throw error("boom") }
+fun warnadd(x) {
+  throw warn("stage")
+  add(x, 1)
+}
+::
+\1 |> warnadd(it) |> warnadd(it)
+\5 |> mark(it) |> boom(it) |> mark(it)
+\side

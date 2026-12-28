@@ -1,0 +1,69 @@
+42
+3
+-3
+0
+1
+0
+0
+0
+9
+10
+15
+35
+42
+42
+-42
+255
+255
+5
+511
+35
+-9223372036854775808
+9223372036854775807
+\error("int conversion out of range")
+" "
+\error("int conversion out of range")
+" "
+\error("int conversion out of range")
+" "
+\error("int expects a digit character in the given base")
+" "
+\error("int expects a digit character in the given base")
+" "
+\error("int expects a digit character in the given base")
+" "
+\error("int expects a valid integer string")
+" "
+\error("int expects a valid integer string")
+" "
+\error("int expects a valid integer string")
+" "
+\error("int expects a valid integer string")
+" "
+\error("int expects a valid integer string")
+" "
+\error("int expects a valid integer string")
+" "
+\error("int expects a valid integer string")
+" "
+\error("int conversion out of range")
+" "
+\error("int conversion out of range")
+" "
+\error("int base must be between 2 and 36")
+" "
+\error("int base must be between 2 and 36")
+" "
+\error("int base must be between 2 and 36")
+" "
+\error("int base must be between 2 and 36")
+" "
+\error("int base is only valid for char or string")
+" "
+\error("int base is only valid for char or string")
+" "
+\error("int base is only valid for char or string")
+" "
+\error("int base is only valid for char or string")
+" "
+\error("int expects a number, char, string, bool, or nil")

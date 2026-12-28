@@ -1,0 +1,13 @@
+::
+emit sum(array())
+emit prod(array())
+emit sum(array(1, 2, 3))
+emit prod(array(2, 3, 4))
+emit sum(array(-5, 10, 2))
+emit sum(array(1.5, 2, 0.5))
+emit prod(array(2, 0.5, 3))
+emit sum(array(9223372036854775807, 1))
+emit prod(array(9223372036854775807, 2))
+emit sum(array(1.0, 2))
+emit prod(array(1.7976931348623157, 1.7976931348623157))
+::

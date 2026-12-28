@@ -50,6 +50,7 @@ export const CONTEXT_KINDS = new Set([
   "COMPARISON_EXPRESSION",
   "ADDITIVE_EXPRESSION",
   "MULTIPLICATIVE_EXPRESSION",
+  "PIPE_EXPRESSION",
   "BIND_PATTERN",
   "LITERAL_PATTERN",
   "CONSTRUCTOR_PATTERN",
@@ -108,6 +109,8 @@ const TWO_CHARACTER_OPERATORS = new Set([
   ">=",
   "->",
   "..",
+  "|>",
+  "<|",
 ]);
 
 const SINGLE_OPERATORS = new Set([

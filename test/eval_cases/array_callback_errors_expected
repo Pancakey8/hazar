@@ -1,22 +1,22 @@
-\error("slice expects an array")
+\error("slice expects an array or string")
 " "
 \error("slice expects an integer start")
 " "
 \error("slice expects an integer end")
 " "
-\error("concat expects arrays")
+\error("concat expects all arrays or all strings")
 " "
-\error("concat expects arrays")
+\error("concat expects all arrays or all strings")
 " "
-\error("concat expects arrays")
+\error("concat expects all arrays or all strings")
 " "
 \error("append expects an array")
 " "
 \error("reverse expects an array")
 " "
-\error("reversed expects an array")
+\error("reversed expects an array or string")
 " "
-\error("chunk expects an array")
+\error("chunk expects an array or string")
 " "
 \error("chunk expects a positive integer size")
 " "
@@ -34,9 +34,9 @@
 " "
 \error("zip expects arrays")
 " "
-\error("enumerate expects an array")
+\error("enumerate expects an array or string")
 " "
-\error("map expects an array")
+\error("map expects an array or string")
 " "
 \error("map expects a closure")
 " "
@@ -44,7 +44,7 @@
 " "
 \error("filter expects a closure")
 " "
-\error("fold expects an array")
+\error("fold expects an array or string")
 " "
 \error("fold expects a closure")
 " "
@@ -52,7 +52,7 @@
 " "
 \error("forall expects a closure")
 " "
-\error("exists expects an array")
+\error("exists expects an array or string")
 " "
 \error("find expects a closure")
 " "

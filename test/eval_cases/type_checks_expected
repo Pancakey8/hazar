@@ -1,0 +1,19 @@
+\array(\array(\true, \false, \false, \false, \false, \false, \false, \false, \false, \false), \array(\false, \true, \false, \false, \false, \false, \false, \false, \false, \false), \array(\false, \false, \true, \false, \false, \false, \false, \false, \false, \false), \array(\false, \false, \false, \true, \false, \false, \false, \false, \false, \false), \array(\false, \false, \false, \false, \true, \false, \false, \false, \false, \false), \array(\false, \false, \false, \false, \false, \true, \false, \false, \false, \false), \array(\false, \false, \false, \false, \false, \false, \true, \false, \false, \false), \array(\false, \false, \false, \false, \false, \false, \false, \true, \false, \false), \array(\false, \false, \false, \false, \false, \false, \false, \false, \true, \false), \array(\false, \false, \false, \false, \false, \false, \false, \false, \false, \true))
+\true
+\false
+\true
+\false
+\false
+\true
+\false
+\false
+\true
+\true
+\closure(0)
+\error("is_object expects a symbol constructor")
+" "
+\error("is_object expects a symbol constructor")
+" "
+\error("is_object expects a symbol constructor")
+" "
+\error("unknown name: is_bold")
